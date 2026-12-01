@@ -275,7 +275,13 @@ class ReRegistrationService
             $detailEnabled = $item->type === 'boolean' && $branch !== null
                 && ($definition['boolean_'.$branch.'_detail_enabled'] ?? false);
             if ($detailEnabled) {
-                $answerChanged = (string) $value !== (string) ($item->value['value'] ?? null);
+                $previousValue = $item->value['value'] ?? null;
+                $previousBranch = match (true) {
+                    in_array($previousValue, [true, 1, '1'], true) => 'yes',
+                    in_array($previousValue, [false, 0, '0'], true) => 'no',
+                    default => null,
+                };
+                $answerChanged = $branch !== $previousBranch;
                 $values['_details'][$key] = array_key_exists($key, $data['_details'] ?? [])
                     ? $data['_details'][$key]
                     : ($answerChanged ? null : ($item->value['detail'] ?? null));

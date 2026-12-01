@@ -284,6 +284,23 @@ class ReRegistrationSubmissionTest extends TestCase
         $this->assertNull($registration->fresh()->re_registration_submitted_at);
     }
 
+    public function test_unchanged_no_answer_preserves_its_draft_detail_when_the_form_sends_string_zero(): void
+    {
+        [$registration, $owner] = $this->fixture([
+            ['key' => 'aid', 'label' => 'Bantuan', 'type' => 'boolean', 'required' => true,
+                'boolean_no_detail_enabled' => true, 'boolean_no_detail_required' => true],
+        ]);
+        $service = app(ReRegistrationService::class);
+        $service->saveDraft($registration, $owner, ['aid' => false, '_details' => ['aid' => 'Keterangan tersimpan']]);
+
+        $service->submit($registration, $owner, ['aid' => '0']);
+
+        $item = $registration->reRegistrationItems()->firstOrFail();
+        $this->assertFalse($item->value['value']);
+        $this->assertSame('Keterangan tersimpan', $item->value['detail']);
+        $this->assertSame('submitted', $item->status);
+    }
+
     /** @return array{Registration, User, User} */
     private function fixture(array $requirements): array
     {
