@@ -5,6 +5,7 @@ namespace Tests\Feature;
 use App\Models\Document;
 use App\Models\Registration;
 use App\Models\RegistrationOpening;
+use App\Models\ReRegistrationItem;
 use App\Models\Unit;
 use App\Models\User;
 use App\Models\VirtualAccount;
@@ -48,6 +49,23 @@ class PhaseOneOperationalResetTest extends TestCase
         Storage::disk(ApplicantFileStorage::PRIVATE_DISK)->put($abandoned, '%PDF-1.4 example');
         $unrelated = 'documents/99999/untouched.pdf';
         Storage::disk(ApplicantFileStorage::PRIVATE_DISK)->put($unrelated, '%PDF-1.4 example');
+        $item = ReRegistrationItem::create([
+            'registration_id' => $registration->id,
+            'requirement_key' => 'statement',
+            'label' => 'Pernyataan',
+            'type' => 'file',
+        ]);
+        $generatedHash = hash('sha256', '%PDF-1.4 example');
+        $generated = 're-registration-generated/'.$registration->id.'/'.$item->uuid.'/'.$generatedHash.'.pdf';
+        $item->update(['generated_path' => $generated, 'generated_sha256' => $generatedHash]);
+        Storage::disk(ApplicantFileStorage::PRIVATE_DISK)->put($generated, '%PDF-1.4 example');
+        $abandonedGenerated = 're-registration-generated/'.$registration->id.'/'.$item->uuid.'/superseded.pdf';
+        Storage::disk(ApplicantFileStorage::PRIVATE_DISK)->put($abandonedGenerated, '%PDF-1.4 example');
+        $unrelatedGenerated = 're-registration-generated/99999/untouched.pdf';
+        Storage::disk(ApplicantFileStorage::PRIVATE_DISK)->put($unrelatedGenerated, '%PDF-1.4 example');
+        $otherUnit = Unit::create(['name' => 'Other Unit', 'code' => 'OTHER-DEV-UNIT', 'is_active' => true]);
+        $template = 'templates/'.$otherUnit->id.'/statement.pdf';
+        Storage::disk(ApplicantFileStorage::PRIVATE_DISK)->put($template, '%PDF-1.4 template');
 
         Document::create([
             'registration_id' => $registration->id,
@@ -81,9 +99,15 @@ class PhaseOneOperationalResetTest extends TestCase
         $this->assertDatabaseHas('users', ['id' => $unrelatedUser->id]);
         $this->assertDatabaseHas('registration_openings', ['id' => $opening->id]);
         $this->assertDatabaseHas('units', ['id' => $unit->id]);
+        $this->assertDatabaseHas('units', ['id' => $otherUnit->id]);
+        $this->assertDatabaseMissing('re_registration_items', ['id' => $item->id]);
         Storage::disk(ApplicantFileStorage::PRIVATE_DISK)->assertMissing($path);
         Storage::disk(ApplicantFileStorage::PRIVATE_DISK)->assertMissing($abandoned);
+        Storage::disk(ApplicantFileStorage::PRIVATE_DISK)->assertMissing($generated);
+        Storage::disk(ApplicantFileStorage::PRIVATE_DISK)->assertMissing($abandonedGenerated);
         Storage::disk(ApplicantFileStorage::PRIVATE_DISK)->assertExists($unrelated);
+        Storage::disk(ApplicantFileStorage::PRIVATE_DISK)->assertExists($unrelatedGenerated);
+        Storage::disk(ApplicantFileStorage::PRIVATE_DISK)->assertExists($template);
     }
 
     public function test_assigned_va_blocks_reset_and_keeps_all_data(): void

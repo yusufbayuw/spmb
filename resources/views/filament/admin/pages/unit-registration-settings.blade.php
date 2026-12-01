@@ -6,7 +6,10 @@
     @if($configurationUuid)
         <div class="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-gray-200 p-3 dark:border-gray-700">
             <div class="text-sm" role="status" aria-live="polite">{{ $draftStatus }}</div>
-            <x-filament::button type="button" color="gray" wire:click="showPreview">Pratinjau Form Pendaftar</x-filament::button>
+            <div class="flex flex-wrap gap-2">
+                <x-filament::button type="button" color="gray" wire:click="showPreview">Pratinjau Form Pendaftar</x-filament::button>
+                <x-filament::button type="button" color="gray" wire:click="showReRegistrationPreview">Pratinjau Daftar Ulang</x-filament::button>
+            </div>
         </div>
         <form wire:submit="save" class="space-y-6">
             {{ $this->form }}
@@ -41,6 +44,13 @@
                 <div class="mx-auto w-full transition-all {{ $previewDevice === 'mobile' ? 'max-w-sm' : 'max-w-6xl' }}">
                     {{ $this->previewForm }}
                 </div>
+            @endif
+        </x-filament::modal>
+        <x-filament::modal id="re-registration-preview" width="7xl">
+            <x-slot name="heading">Pratinjau Daftar Ulang</x-slot>
+            <x-slot name="description">Pratinjau field, pilihan, dan petunjuk dari draft ini. Unggahan dan pengiriman dinonaktifkan; tidak ada jawaban pendaftar yang disimpan.</x-slot>
+            @if($reRegistrationPreview)
+                {{ $this->reRegistrationPreviewForm }}
             @endif
         </x-filament::modal>
     @endif

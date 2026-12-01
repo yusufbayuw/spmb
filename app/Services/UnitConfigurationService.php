@@ -304,6 +304,10 @@ class UnitConfigurationService
      */
     public function normalizeEditorData(array $data, ?Unit $unit = null): array
     {
+        if (is_array($data['re_registration_requirements'] ?? null)) {
+            $data['re_registration_requirements'] = app(ReRegistrationConfiguration::class)->normalize($data['re_registration_requirements']);
+        }
+
         $data['pre_form_consent'] = app(RegistrationConsentService::class)->normalizeConfiguration(
             $data['pre_form_consent'] ?? null,
             $unit,
@@ -730,14 +734,14 @@ class UnitConfigurationService
                 'test_definitions.*.id' => ['required', 'integer', 'distinct'],
                 'test_definitions.*.pathway_uuids' => ['present', 'array'],
                 'test_definitions.*.pathway_uuids.*' => ['uuid', 'distinct'],
-                're_registration_requirements' => ['present', 'array', 'max:100'],
-                're_registration_requirements.*.key' => ['required', 'regex:/^[a-z][a-z0-9_]*$/', 'max:60', 'distinct'],
-                're_registration_requirements.*.label' => ['required', 'string', 'max:150'],
-                're_registration_requirements.*.type' => ['required', Rule::in(['checklist', 'document', 'payment', 'information'])],
-                're_registration_requirements.*.active' => ['required', 'boolean'],
-                're_registration_requirements.*.required' => ['required', 'boolean'],
-                're_registration_requirements.*.instructions' => ['nullable', 'string', 'max:2000'],
+                ...app(ReRegistrationConfiguration::class)->validationRules(),
             ])->validate();
+            $validated['re_registration_requirements'] = app(ReRegistrationConfiguration::class)->validate(
+                $validated['re_registration_requirements'],
+                (int) $locked->unit_id,
+                $validated['fields'],
+            );
+
             $completionStage = $validated['completion_after_stage'] ?? null;
 
             if ($completionStage && in_array($completionStage, ['virtual_account', 'payment', 'payment_verification'], true)

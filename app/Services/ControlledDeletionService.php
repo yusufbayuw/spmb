@@ -301,13 +301,15 @@ class ControlledDeletionService
 
             $receiptRows = DB::table('payment_receipts')
                 ->whereIn('payment_id', $payments->pluck('id'))->get();
+            $reRegistrationItems = DB::table('re_registration_items')
+                ->where('registration_id', $locked->id)->get(['file_path', 'generated_path']);
 
             $attachmentPaths = [
                 ...$locked->documents()->pluck('file_path')->all(),
                 ...$locked->achievements()->pluck('certificate_path')->all(),
                 ...$payments->pluck('proof_path')->all(),
-                ...DB::table('re_registration_items')
-                    ->where('registration_id', $locked->id)->pluck('file_path')->all(),
+                ...$reRegistrationItems->pluck('file_path')->all(),
+                ...$reRegistrationItems->pluck('generated_path')->all(),
             ];
             $paths = array_values(array_unique(array_filter($attachmentPaths)));
 
@@ -503,11 +505,12 @@ class ControlledDeletionService
     private function assertTestFilesNotShared(array $paths, int $registrationId): void
     {
         foreach ([
-            'documents' => 'file_path',
-            'registration_achievements' => 'certificate_path',
-            'payments' => 'proof_path',
-            're_registration_items' => 'file_path',
-        ] as $table => $column) {
+            ['documents', 'file_path'],
+            ['registration_achievements', 'certificate_path'],
+            ['payments', 'proof_path'],
+            ['re_registration_items', 'file_path'],
+            ['re_registration_items', 'generated_path'],
+        ] as [$table, $column]) {
             if ($paths !== [] && DB::table($table)->whereIn($column, $paths)
                 ->where('registration_id', '!=', $registrationId)->exists()) {
                 throw ValidationException::withMessages([

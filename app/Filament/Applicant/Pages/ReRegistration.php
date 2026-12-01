@@ -3,20 +3,17 @@
 namespace App\Filament\Applicant\Pages;
 
 use App\Models\Registration;
-use App\Models\ReRegistrationItem;
-use App\Services\ApplicantFileStorage;
-use App\Services\ApplicantUploadSecurity;
-use App\Services\SpmbNotificationService;
-use Filament\Forms;
+use App\Services\ConfiguredReRegistrationForm;
+use App\Services\ReRegistrationService;
 use Filament\Forms\Concerns\InteractsWithForms;
 use Filament\Forms\Contracts\HasForms;
 use Filament\Forms\Form;
 use Filament\Notifications\Notification;
 use Filament\Pages\Page;
 use Filament\Support\Enums\MaxWidth;
-use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
+use Livewire\Attributes\Locked;
 
 class ReRegistration extends Page implements HasForms
 {
@@ -30,9 +27,16 @@ class ReRegistration extends Page implements HasForms
 
     protected static string $view = 'filament.applicant.pages.re-registration';
 
+    #[Locked]
     public Registration $registrationRecord;
 
     public ?array $data = [];
+
+    #[Locked]
+    public ?string $draftSaveStatus = null;
+
+    #[Locked]
+    public ?string $lastSavedHash = null;
 
     public function mount(int|string $registration): void
     {
@@ -44,14 +48,19 @@ class ReRegistration extends Page implements HasForms
             ->where('uuid', $registration)
             ->firstOrFail();
         abort_unless(
-            $this->registrationRecord->isOperational()
-            && $this->registrationRecord->current_stage === 're_registration',
+            auth()->user()?->is_active
+            && $this->registrationRecord->isOperational()
+            && in_array($this->registrationRecord->current_stage, ['re_registration', 'enrollment', 'completed'], true),
             403,
         );
 
-        $this->form->fill($this->registrationRecord->reRegistrationItems->mapWithKeys(
-            fn (ReRegistrationItem $item): array => [$item->requirement_key => $item->type === 'document' ? $item->file_path : ($item->value['value'] ?? null)],
-        )->all());
+        if (! $this->isReadOnly()) {
+            app(ReRegistrationService::class)->initialize($this->registrationRecord);
+            $this->registrationRecord->load('reRegistrationItems');
+        }
+
+        $this->form->fill(app(ConfiguredReRegistrationForm::class)->initialState($this->registrationRecord));
+        $this->lastSavedHash = $this->scalarStateHash();
     }
 
     public function getMaxContentWidth(): MaxWidth|string|null
@@ -59,87 +68,97 @@ class ReRegistration extends Page implements HasForms
         return MaxWidth::FiveExtraLarge;
     }
 
-    public function form(Form $form): Form
+    public function isReadOnly(): bool
     {
-        $fields = [];
-        $requirements = collect($this->registrationRecord->reRegistrationRequirements())->keyBy('key');
-
-        foreach ($this->registrationRecord->reRegistrationItems as $item) {
-            $label = $item->label.($item->is_required ? ' (wajib)' : '');
-            $instructions = trim((string) ($requirements->get($item->requirement_key)['instructions'] ?? ''));
-            $statusHelper = $item->rejection_reason ? 'Ditolak: '.$item->rejection_reason : match ($item->status) {
-                'verified' => 'Terverifikasi',
-                'submitted' => 'Menunggu verifikasi petugas',
-                default => 'Belum dikirim',
-            };
-            $helper = collect([$instructions, $statusHelper])
-                ->filter(fn (?string $text): bool => filled($text))
-                ->implode(' • ');
-            $field = match ($item->type) {
-                'document' => Forms\Components\FileUpload::make($item->requirement_key)
-                    ->disk(ApplicantFileStorage::PRIVATE_DISK)
-                    ->directory('re-registration/'.$this->registrationRecord->id)
-                    ->visibility('private')
-                    ->previewable(false)
-                    ->fetchFileInformation(false)
-                    ->acceptedFileTypes(['application/pdf', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', 'image/jpeg', 'image/png'])
-                    ->maxSize((int) config('spmb.uploads.max_kb', 5120)),
-                'checklist' => Forms\Components\Toggle::make($item->requirement_key)->onColor('success'),
-                default => Forms\Components\Textarea::make($item->requirement_key)->rows(3)->maxLength(2000),
-            };
-            $fields[] = $field->label($label)->helperText($helper)->disabled($item->status === 'verified');
-        }
-
-        return $form->schema([
-            Forms\Components\Section::make('Persyaratan Daftar Ulang')
-                ->description('Kirim persyaratan yang diminta. Berkas dan informasi akan diperiksa petugas.')
-                ->schema($fields)
-                ->columns(['default' => 1, 'md' => 2]),
-        ])->statePath('data');
+        return $this->registrationRecord->current_stage !== 're_registration';
     }
 
-    public function submit(ApplicantUploadSecurity $security): void
+    public function form(Form $form): Form
     {
-        $data = $this->form->getState();
-        DB::transaction(function () use ($data, $security): void {
-            $registration = Registration::query()->where('user_id', auth()->id())->lockForUpdate()->findOrFail($this->registrationRecord->id);
-            $registration->assertCurrentStage('re_registration');
-            foreach ($registration->reRegistrationItems()->lockForUpdate()->get() as $item) {
-                if ($item->status === 'verified') {
-                    continue;
-                }
-                $value = $data[$item->requirement_key] ?? null;
-                if ($item->is_required && blank($value) && $item->type !== 'checklist') {
-                    throw ValidationException::withMessages(['data.'.$item->requirement_key => 'Persyaratan ini wajib diisi.']);
-                }
-                if ($item->is_required && $item->type === 'checklist' && ! $value) {
-                    throw ValidationException::withMessages(['data.'.$item->requirement_key => 'Konfirmasi ini wajib disetujui.']);
-                }
-                if (blank($value) && ! $item->is_required) {
-                    continue;
-                }
+        return $form
+            ->schema(app(ConfiguredReRegistrationForm::class)->schema($this->registrationRecord, $this->isReadOnly()))
+            ->statePath('data');
+    }
 
-                $attributes = ['status' => 'submitted', 'rejection_reason' => null, 'verified_at' => null, 'verified_by' => null];
-                if ($item->type === 'document') {
-                    if (! str_starts_with((string) $value, 're-registration/'.$registration->id.'/')) {
-                        throw ValidationException::withMessages(['data.'.$item->requirement_key => 'Lokasi berkas tidak sesuai pendaftaran.']);
-                    }
-                    $inspection = $security->inspect($value, ['pdf', 'docx', 'jpg', 'png']);
-                    $attributes += [
-                        'file_path' => $value,
-                        'original_name' => basename($value),
-                        'mime_type' => $inspection['mime_type'],
-                        'value' => null,
-                    ];
-                } else {
-                    $attributes += ['value' => ['value' => $value]];
-                }
-                $item->update($attributes);
-            }
-            app(SpmbNotificationService::class)->workflowEvent($registration, 'reregistration.submitted', 'Daftar ulang diperbarui', 'Persyaratan daftar ulang pendaftar menunggu pemeriksaan.', false, true);
-        }, 5);
+    public function saveDraft(ReRegistrationService $service): void
+    {
+        $this->authorizeWrite();
+        $service->saveDraft($this->registrationRecord, auth()->user(), $this->form->getState());
+        $this->draftSaved();
+
+        Notification::make()->title('Draft daftar ulang tersimpan')->success()->send();
+    }
+
+    public function autoSave(ReRegistrationService $service): void
+    {
+        if ($this->isReadOnly() || $this->lastSavedHash === $this->scalarStateHash()) {
+            return;
+        }
+
+        $this->authorizeWrite();
+
+        try {
+            $service->saveDraft($this->registrationRecord, auth()->user(), $this->scalarState());
+            $this->draftSaved();
+        } catch (ValidationException $exception) {
+            $this->draftSaveStatus = 'Perubahan belum tersimpan. Periksa isian, lalu simpan draft.';
+            $this->setErrorBag($exception->errors());
+        }
+    }
+
+    public function submit(ReRegistrationService $service): void
+    {
+        $this->authorizeWrite();
+        $service->submit($this->registrationRecord, auth()->user(), $this->form->getState());
 
         Notification::make()->title('Daftar ulang berhasil dikirim')->success()->send();
         $this->redirect(RegistrationStatus::getUrl(['registration' => $this->registrationRecord->uuid]));
+    }
+
+    private function authorizeWrite(): void
+    {
+        $this->registrationRecord = Registration::query()
+            ->where('user_id', auth()->id())
+            ->with(['configuration', 'reRegistrationItems'])
+            ->findOrFail($this->registrationRecord->id);
+        abort_unless(auth()->user()?->is_active, 403);
+        $this->registrationRecord->assertCurrentStage('re_registration');
+    }
+
+    private function draftSaved(): void
+    {
+        $this->registrationRecord->load('reRegistrationItems');
+        $this->lastSavedHash = $this->scalarStateHash();
+        $this->draftSaveStatus = 'Draft tersimpan '.now()->timezone(config('app.timezone'))->format('H:i');
+        $this->resetErrorBag();
+    }
+
+    private function scalarState(): array
+    {
+        $state = [];
+        $builder = app(ConfiguredReRegistrationForm::class);
+
+        foreach ($this->registrationRecord->reRegistrationItems as $item) {
+            $item->setRelation('registration', $this->registrationRecord);
+
+            if ($builder->acceptsUpload($item->definitionData())
+                || $item->type === 'placeholder'
+                || $item->isAnswerLocked()) {
+                continue;
+            }
+
+            $state[$item->requirement_key] = $this->data[$item->requirement_key] ?? null;
+
+            if ($item->type === 'boolean') {
+                $state['_details'][$item->requirement_key] = $this->data['_details'][$item->requirement_key] ?? null;
+            }
+        }
+
+        return $state;
+    }
+
+    private function scalarStateHash(): string
+    {
+        return hash('sha256', json_encode($this->scalarState(), JSON_THROW_ON_ERROR));
     }
 }
