@@ -63,7 +63,7 @@ class PhaseOneOperationalResetTest extends TestCase
         Storage::disk(ApplicantFileStorage::PRIVATE_DISK)->put($abandonedGenerated, '%PDF-1.4 example');
         $unrelatedGenerated = 're-registration-generated/99999/untouched.pdf';
         Storage::disk(ApplicantFileStorage::PRIVATE_DISK)->put($unrelatedGenerated, '%PDF-1.4 example');
-        $otherUnit = Unit::create(['name' => 'Other Unit', 'code' => 'OTHER-DEV-UNIT', 'is_active' => true]);
+        $otherUnit = Unit::create(['name' => 'Other Unit', 'code' => 'OTHERDEV', 'is_active' => true]);
         $template = 'templates/'.$otherUnit->id.'/statement.pdf';
         Storage::disk(ApplicantFileStorage::PRIVATE_DISK)->put($template, '%PDF-1.4 template');
 

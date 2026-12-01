@@ -274,7 +274,7 @@ class ForcedTestRegistrationDeletionTest extends TestCase
     private function makeRegistration(): array
     {
         Role::firstOrCreate(['name' => 'super_admin', 'guard_name' => 'web']);
-        $unit = Unit::create(['name' => 'Unit Dummy', 'code' => 'UNIT-TESTDEL', 'is_active' => true]);
+        $unit = Unit::create(['name' => 'Unit Dummy', 'code' => 'TESTDEL', 'is_active' => true]);
         $admin = User::factory()->create(['role' => 'super_admin', 'is_active' => true]);
         $admin->assignRole('super_admin');
 
