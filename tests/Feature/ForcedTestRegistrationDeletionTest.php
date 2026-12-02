@@ -16,6 +16,7 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
 use Illuminate\Validation\ValidationException;
+use PHPUnit\Framework\Attributes\DataProvider;
 use Spatie\Permission\Models\Role;
 use Symfony\Component\HttpKernel\Exception\HttpException;
 use Tests\TestCase;
@@ -46,6 +47,7 @@ class ForcedTestRegistrationDeletionTest extends TestCase
 
         Storage::disk(ApplicantFileStorage::PRIVATE_DISK)->put('payment/test-proof.png', 'dummy');
         Storage::disk(ApplicantFileStorage::PRIVATE_DISK)->put('re-registration/test-doc.pdf', 'dummy');
+        Storage::disk(ApplicantFileStorage::PRIVATE_DISK)->put('re-registration/generated-test.pdf', 'dummy');
         $payment = Payment::create([
             'registration_id' => $registration->id, 'virtual_account_id' => $va->id,
             'status' => 'verified', 'amount' => 805000,
@@ -72,6 +74,7 @@ class ForcedTestRegistrationDeletionTest extends TestCase
             'registration_id' => $registration->id,
             'requirement_key' => 'test_doc', 'label' => 'Berkas Uji',
             'file_path' => 're-registration/test-doc.pdf',
+            'generated_path' => 're-registration/generated-test.pdf',
         ]);
         DB::table('admission_offers')->insert([
             'uuid' => (string) Str::uuid(),
@@ -84,7 +87,7 @@ class ForcedTestRegistrationDeletionTest extends TestCase
             $registration, $admin, 'Data sintetis telah diperiksa', 'HAPUS DATA UJI', true
         );
 
-        $this->assertSame(2, $result['file_count']);
+        $this->assertSame(3, $result['file_count']);
         $this->assertSame(0, $result['file_errors']);
         $this->assertDatabaseMissing('registrations', ['id' => $registration->id]);
         $this->assertDatabaseMissing('payments', ['id' => $payment->id]);
@@ -102,6 +105,7 @@ class ForcedTestRegistrationDeletionTest extends TestCase
         ]);
         Storage::disk(ApplicantFileStorage::PRIVATE_DISK)->assertMissing('payment/test-proof.png');
         Storage::disk(ApplicantFileStorage::PRIVATE_DISK)->assertMissing('re-registration/test-doc.pdf');
+        Storage::disk(ApplicantFileStorage::PRIVATE_DISK)->assertMissing('re-registration/generated-test.pdf');
     }
 
     public function test_admin_unit_cannot_force_delete_even_when_normal_permission_enabled(): void
@@ -218,10 +222,59 @@ class ForcedTestRegistrationDeletionTest extends TestCase
         $this->assertDatabaseHas('registrations', ['id' => $other->id]);
     }
 
+    #[DataProvider('sharedReRegistrationFiles')]
+    public function test_shared_generated_or_uploaded_file_blocks_test_registration_deletion(string $ownColumn, string $otherColumn): void
+    {
+        Storage::fake(ApplicantFileStorage::PRIVATE_DISK);
+        [$registration, $unit, $admin] = $this->makeRegistration();
+        $other = $this->registrationFor($unit);
+        $sharedPath = 're-registration/shared-document.pdf';
+        Storage::disk(ApplicantFileStorage::PRIVATE_DISK)->put($sharedPath, 'synthetic shared PDF');
+
+        DB::table('re_registration_items')->insert([
+            'uuid' => (string) Str::uuid(),
+            'registration_id' => $registration->id,
+            'requirement_key' => 'test_doc',
+            'label' => 'Berkas Uji',
+            $ownColumn => $sharedPath,
+        ]);
+        DB::table('re_registration_items')->insert([
+            'uuid' => (string) Str::uuid(),
+            'registration_id' => $other->id,
+            'requirement_key' => 'test_doc',
+            'label' => 'Berkas Uji Lain',
+            $otherColumn => $sharedPath,
+        ]);
+
+        try {
+            app(ControlledDeletionService::class)->deleteTestRegistration(
+                $registration, $admin, 'Ini data tes namun berkas sama', 'HAPUS DATA UJI', true
+            );
+            $this->fail('A file referenced by another registration must block deletion.');
+        } catch (ValidationException $exception) {
+            $this->assertStringContainsString('Berkas', $exception->errors()['delete'][0]);
+        }
+
+        $this->assertDatabaseHas('registrations', ['id' => $registration->id]);
+        $this->assertDatabaseHas('registrations', ['id' => $other->id]);
+        $this->assertDatabaseHas('re_registration_items', ['registration_id' => $registration->id, $ownColumn => $sharedPath]);
+        $this->assertDatabaseHas('re_registration_items', ['registration_id' => $other->id, $otherColumn => $sharedPath]);
+        Storage::disk(ApplicantFileStorage::PRIVATE_DISK)->assertExists($sharedPath);
+    }
+
+    public static function sharedReRegistrationFiles(): array
+    {
+        return [
+            'generated artifact referenced as generated artifact' => ['generated_path', 'generated_path'],
+            'generated artifact referenced as applicant upload' => ['generated_path', 'file_path'],
+            'applicant upload referenced as generated artifact' => ['file_path', 'generated_path'],
+        ];
+    }
+
     private function makeRegistration(): array
     {
         Role::firstOrCreate(['name' => 'super_admin', 'guard_name' => 'web']);
-        $unit = Unit::create(['name' => 'Unit Dummy', 'code' => 'UNIT-TESTDEL', 'is_active' => true]);
+        $unit = Unit::create(['name' => 'Unit Dummy', 'code' => 'TESTDEL', 'is_active' => true]);
         $admin = User::factory()->create(['role' => 'super_admin', 'is_active' => true]);
         $admin->assignRole('super_admin');
 

@@ -5,6 +5,7 @@ namespace App\Console\Commands;
 use App\Models\User;
 use App\Services\ApplicantFileStorage;
 use Illuminate\Console\Command;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
 use Illuminate\Support\Facades\Storage;
@@ -59,13 +60,14 @@ class ResetOperationalData extends Command
     ];
 
     private const FILE_PREFIXES = [
-        'documents/', 'payments/', 're-registration/', 'pre-registration/',
+        'documents/', 'payments/', 're-registration/', 're-registration-generated/', 'pre-registration/',
     ];
 
     public function handle(): int
     {
         if (app()->environment('production') || config('app.env') === 'production') {
             $this->components->error('Blocked in production.');
+
             return self::FAILURE;
         }
 
@@ -85,6 +87,7 @@ class ResetOperationalData extends Command
 
         if (! Schema::hasTable('virtual_accounts')) {
             $this->components->error('Missing VA table. Refusing partial reset.');
+
             return self::FAILURE;
         }
 
@@ -95,11 +98,13 @@ class ResetOperationalData extends Command
 
         if ($unsafeVa) {
             $this->components->error("{$unsafeVa} assigned/paid VA entries require manual reconciliation before reset.");
+
             return self::FAILURE;
         }
 
         if (! $this->option('execute')) {
             $this->components->warn('PREVIEW ONLY. To execute, set SPMB_RESET_ALLOWED_TARGET to the fingerprint, verify backups, then supply --execute --target and --backup-confirmed.');
+
             return self::SUCCESS;
         }
 
@@ -109,11 +114,13 @@ class ResetOperationalData extends Command
             || ! is_string($this->option('target'))
             || ! hash_equals($target, (string) $this->option('target'))) {
             $this->components->error('Database target not independently allowlisted. No changes made.');
+
             return self::FAILURE;
         }
 
         if (! $this->option('backup-confirmed') || ! $this->input->isInteractive()) {
             $this->components->error('A tested database/file backup and an interactive operator are mandatory.');
+
             return self::FAILURE;
         }
 
@@ -135,6 +142,7 @@ class ResetOperationalData extends Command
 
         if (! Storage::disk('local')->put($manifestPath, json_encode($manifest, JSON_THROW_ON_ERROR))) {
             $this->components->error('Unable to persist private-file recovery manifest. No changes made.');
+
             return self::FAILURE;
         }
 
@@ -180,6 +188,7 @@ class ResetOperationalData extends Command
             $manifest['status'] = 'database_failed';
             Storage::disk('local')->put($manifestPath, json_encode($manifest, JSON_THROW_ON_ERROR));
             $this->components->error('Reset rolled back: '.$exception->getMessage());
+
             return self::FAILURE;
         }
 
@@ -201,7 +210,7 @@ class ResetOperationalData extends Command
         ]));
     }
 
-    private function applicantUsers(): \Illuminate\Support\Collection
+    private function applicantUsers(): Collection
     {
         return User::query()
             ->where(function ($query): void {
@@ -293,7 +302,7 @@ class ResetOperationalData extends Command
             $scopedDirectories[] = 'pre-registration/'.(int) $userId;
         }
         foreach (DB::table('registrations')->pluck('id') as $registrationId) {
-            foreach (['documents', 'payments', 're-registration'] as $category) {
+            foreach (['documents', 'payments', 're-registration', 're-registration-generated'] as $category) {
                 $scopedDirectories[] = $category.'/'.(int) $registrationId;
             }
         }
@@ -315,6 +324,7 @@ class ResetOperationalData extends Command
             foreach ($value as $child) {
                 $this->findPaths($child, $paths);
             }
+
             return;
         }
 
@@ -328,6 +338,7 @@ class ResetOperationalData extends Command
                 && ! str_contains($value, '\\')
                 && ! preg_match('/[\x00-\x1f]/', $value)) {
                 $paths[] = $value;
+
                 return;
             }
         }
@@ -337,12 +348,14 @@ class ResetOperationalData extends Command
     {
         if (! preg_match('~^reset-manifests/[a-zA-Z0-9-]+\.json$~', $path)) {
             $this->components->error('Invalid manifest path.');
+
             return self::FAILURE;
         }
 
         $disk = Storage::disk('local');
         if (! $disk->exists($path)) {
             $this->components->error('Reset manifest not found.');
+
             return self::FAILURE;
         }
 
@@ -350,6 +363,7 @@ class ResetOperationalData extends Command
         if (! in_array($manifest['status'] ?? null, ['database_committed', 'files_incomplete', 'complete'], true)
             || ($manifest['database_fingerprint'] ?? '') !== $this->targetFingerprint()) {
             $this->components->error('Manifest is not committed or belongs to a different database.');
+
             return self::FAILURE;
         }
 
@@ -382,11 +396,13 @@ class ResetOperationalData extends Command
 
         if ($remaining !== []) {
             $this->components->error(count($remaining).' private files remain; use --cleanup-manifest='.$path);
+
             return self::FAILURE;
         }
 
         $this->components->info('Operational data reset completed; preserved configurations and staff were checked transactionally.');
         $this->line('Recovery manifest: '.$path);
+
         return self::SUCCESS;
     }
 }

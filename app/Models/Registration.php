@@ -4,6 +4,8 @@ namespace App\Models;
 
 use App\Models\Concerns\HasPublicUuid;
 use App\Services\AuditTrail;
+use App\Services\RegistrationNumberService;
+use App\Services\ReRegistrationConfiguration;
 use App\Services\SpmbNotificationService;
 use App\Services\TestBookingService;
 use App\Services\UnitConfigurationService;
@@ -73,10 +75,12 @@ class Registration extends Model
     ];
 
     protected $fillable = [
+        're_registration_configuration_id', 're_registration_snapshot', 're_registration_submitted_at', 're_registration_revision', 'post_announcement_enabled_override',
         'unit_configuration_id', 'custom_answers', 'user_id', 'unit_id', 'registration_opening_id', 'registration_pathway_id', 'registrant_type', 'registrant_relationship', 'registration_number', 'nik', 'full_name', 'nisn', 'nickname', 'gender', 'birth_place', 'birth_date', 'religion', 'child_order', 'siblings_count', 'home_address', 'rt', 'rw', 'village', 'district', 'city', 'province', 'province_code', 'city_code', 'district_code', 'village_code', 'postal_code', 'phone', 'email', 'previous_school', 'previous_school_address', 'graduation_year', 'status', 'current_stage', 'lifecycle_status', 'lifecycle_reason', 'lifecycle_changed_by', 'lifecycle_changed_at', 'data_validation_status', 'data_validation_notes', 'data_validated_by', 'data_validated_at', 'applicant_card_number', 'applicant_card_issued_by', 'applicant_card_issued_at', 'documents_completed_at', 'documents_verified_at', 'rejection_reason', 'submitted_at', 'verified_at', 'payment_verified_at', 'accepted_at', 're_registration_completed_at', 'test_schedule_confirmed_at', 'enrolled_at', 'enrolled_by',
     ];
 
     protected $casts = [
+        're_registration_snapshot' => 'array', 're_registration_submitted_at' => 'datetime', 're_registration_revision' => 'integer', 'post_announcement_enabled_override' => 'boolean',
         'custom_answers' => 'array', 'birth_date' => 'date', 'submitted_at' => 'datetime', 'verified_at' => 'datetime', 'payment_verified_at' => 'datetime', 'accepted_at' => 'datetime', 're_registration_completed_at' => 'datetime', 'enrolled_at' => 'datetime', 'data_validated_at' => 'datetime', 'applicant_card_issued_at' => 'datetime', 'documents_completed_at' => 'datetime', 'documents_verified_at' => 'datetime', 'test_schedule_confirmed_at' => 'datetime', 'lifecycle_changed_at' => 'datetime',
     ];
 
@@ -115,6 +119,11 @@ class Registration extends Model
     public function configuration(): BelongsTo
     {
         return $this->belongsTo(UnitConfiguration::class, 'unit_configuration_id');
+    }
+
+    public function reRegistrationConfiguration(): BelongsTo
+    {
+        return $this->belongsTo(UnitConfiguration::class, 're_registration_configuration_id');
     }
 
     public function enabledStages(): array
@@ -481,12 +490,31 @@ class Registration extends Model
 
     public function postAnnouncementEnabled(): bool
     {
-        return (bool) ($this->configuration?->post_announcement_enabled ?? false);
+        return $this->post_announcement_enabled_override ?? (bool) ($this->configuration?->post_announcement_enabled ?? false);
     }
 
     /** @return list<array<string, mixed>> */
     public function reRegistrationRequirements(): array
     {
+        if (is_array($this->re_registration_snapshot)) {
+            $snapshot = $this->re_registration_snapshot;
+            // Legacy forms retain live presentation-only instructions; the builder
+            // freezes all of its definitions once re-registration starts.
+            if (! collect(app(ReRegistrationConfiguration::class)->normalize($snapshot))
+                ->contains(fn (array $definition): bool => ($definition['schema_version'] ?? 1) >= 2)) {
+                return $this->withLatestPresentationMetadata($snapshot, 're_registration_requirements', ['instructions']);
+            }
+
+            return $snapshot;
+        }
+
+        if ($this->post_announcement_enabled_override && $this->reRegistrationConfiguration) {
+            return array_values(array_filter(
+                $this->reRegistrationConfiguration->re_registration_requirements ?? [],
+                fn (array $definition): bool => (bool) ($definition['active'] ?? true),
+            ));
+        }
+
         $requirements = $this->configuration?->re_registration_requirements ?? [];
         $requirements = $this->withLatestPresentationMetadata(
             $requirements,
@@ -545,20 +573,37 @@ class Registration extends Model
 
     public function reRegistrationComplete(): bool
     {
+        $requirements = $this->reRegistrationRequirements();
+        $requiresSubmission = $this->usesNewReRegistrationForm();
+
+        if ($requiresSubmission && ! $this->re_registration_submitted_at) {
+            return false;
+        }
+
         $items = $this->reRegistrationItems()->get()->keyBy('requirement_key');
 
-        foreach ($this->reRegistrationRequirements() as $requirement) {
-            if (! ($requirement['required'] ?? false)) {
+        foreach ($requirements as $requirement) {
+            if (($requirement['type'] ?? null) === 'placeholder') {
                 continue;
             }
 
             $item = $items->get($requirement['key'] ?? '');
+            if (! ($requirement['required'] ?? false) && ! ($requiresSubmission && $item?->hasAnswer())) {
+                continue;
+            }
+
             if (! $item || $item->status !== 'verified') {
                 return false;
             }
         }
 
         return true;
+    }
+
+    public function usesNewReRegistrationForm(): bool
+    {
+        return collect(app(ReRegistrationConfiguration::class)->normalize($this->reRegistrationRequirements()))
+            ->contains(fn (array $requirement): bool => ($requirement['schema_version'] ?? 1) >= 2);
     }
 
     public function user()
@@ -678,7 +723,7 @@ class Registration extends Model
 
     public function reRegistrationItems(): HasMany
     {
-        return $this->hasMany(ReRegistrationItem::class);
+        return $this->hasMany(ReRegistrationItem::class)->orderBy('sort_order')->orderBy('id');
     }
 
     public function enrolledBy(): BelongsTo
@@ -703,7 +748,7 @@ class Registration extends Model
 
     public function generateRegistrationNumber(): string
     {
-        return app(\App\Services\RegistrationNumberService::class)->assign($this);
+        return app(RegistrationNumberService::class)->assign($this);
     }
 
     public function generateApplicantCardNumber(): string

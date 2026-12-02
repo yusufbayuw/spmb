@@ -133,6 +133,61 @@ class UnitConfigurationService
     }
 
     /**
+     * Explicitly opt existing, unfinished registrations into post-announcement
+     * workflow without repinning the registration form or changing stages.
+     *
+     * @return array{updated:int,skipped:int}
+     */
+    public function enablePostAnnouncementForEligibleRegistrations(Unit $unit, User $actor): array
+    {
+        $this->authorize($actor, $unit->id);
+        abort_unless($actor->is_active && $unit->isOperational(), 403);
+        app(CertificationAccessService::class)->assertSensitiveOperation($actor, 'mengaktifkan proses pasca-pengumuman untuk pendaftar aktif');
+
+        return DB::transaction(function () use ($unit, $actor): array {
+            Unit::query()->lockForUpdate()->findOrFail($unit->id);
+            $configuration = $this->current($unit->id);
+            if (! $configuration?->post_announcement_enabled) {
+                throw ValidationException::withMessages([
+                    'configuration' => 'Publikasikan konfigurasi dengan Proses Pasca-Pengumuman aktif terlebih dahulu.',
+                ]);
+            }
+
+            $registrations = Registration::query()->operational()->where('unit_id', $unit->id)
+                ->whereIn('current_stage', ['data_validation', 'virtual_account', 'payment', 'payment_verification',
+                    'applicant_card', 'documents', 'document_verification', 'tests', 'selection', 'announcement'])
+                ->with(['configuration', 'announcement', 'admissionOffer', 'selection.batch'])
+                ->lockForUpdate()->get();
+            $updated = 0;
+            $skipped = 0;
+            foreach ($registrations as $registration) {
+                $completion = $registration->completionAfterStage();
+                $earlyCompletion = $completion !== null && in_array($completion, [
+                    'data_validation', 'virtual_account', 'payment', 'payment_verification', 'applicant_card',
+                    'documents', 'document_verification', 'tests', 'selection', 'announcement',
+                ], true);
+                if ($registration->postAnnouncementEnabled() || $earlyCompletion
+                    || $registration->announcement?->published_at || $registration->announcement?->status === 'published'
+                    || $registration->admissionOffer || $registration->selection?->batch?->status === 'finalized'
+                    || $registration->re_registration_snapshot !== null || $registration->reRegistrationItems()->exists()) {
+                    $skipped++;
+                    continue;
+                }
+
+                $registration->update([
+                    'post_announcement_enabled_override' => true,
+                    're_registration_configuration_id' => $configuration->id,
+                ]);
+                app(AuditTrail::class)->record('reregistration.post_announcement_enabled', $registration, actor: $actor,
+                    metadata: ['configuration_id' => $configuration->id], description: 'Proses pasca-pengumuman diaktifkan secara eksplisit tanpa mengubah versi registrasi awal');
+                $updated++;
+            }
+
+            return ['updated' => $updated, 'skipped' => $skipped];
+        }, 5);
+    }
+
+    /**
      * Apply the latest published configuration to active registrations that can
      * still be changed safely without invalidating completed selection work.
      *
@@ -304,6 +359,10 @@ class UnitConfigurationService
      */
     public function normalizeEditorData(array $data, ?Unit $unit = null): array
     {
+        if (is_array($data['re_registration_requirements'] ?? null)) {
+            $data['re_registration_requirements'] = app(ReRegistrationConfiguration::class)->normalize($data['re_registration_requirements']);
+        }
+
         $data['pre_form_consent'] = app(RegistrationConsentService::class)->normalizeConfiguration(
             $data['pre_form_consent'] ?? null,
             $unit,
@@ -730,14 +789,14 @@ class UnitConfigurationService
                 'test_definitions.*.id' => ['required', 'integer', 'distinct'],
                 'test_definitions.*.pathway_uuids' => ['present', 'array'],
                 'test_definitions.*.pathway_uuids.*' => ['uuid', 'distinct'],
-                're_registration_requirements' => ['present', 'array', 'max:100'],
-                're_registration_requirements.*.key' => ['required', 'regex:/^[a-z][a-z0-9_]*$/', 'max:60', 'distinct'],
-                're_registration_requirements.*.label' => ['required', 'string', 'max:150'],
-                're_registration_requirements.*.type' => ['required', Rule::in(['checklist', 'document', 'payment', 'information'])],
-                're_registration_requirements.*.active' => ['required', 'boolean'],
-                're_registration_requirements.*.required' => ['required', 'boolean'],
-                're_registration_requirements.*.instructions' => ['nullable', 'string', 'max:2000'],
+                ...app(ReRegistrationConfiguration::class)->validationRules(),
             ])->validate();
+            $validated['re_registration_requirements'] = app(ReRegistrationConfiguration::class)->validate(
+                $validated['re_registration_requirements'],
+                (int) $locked->unit_id,
+                $validated['fields'],
+            );
+
             $completionStage = $validated['completion_after_stage'] ?? null;
 
             if ($completionStage && in_array($completionStage, ['virtual_account', 'payment', 'payment_verification'], true)

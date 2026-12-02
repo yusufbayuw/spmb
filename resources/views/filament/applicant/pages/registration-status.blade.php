@@ -239,7 +239,8 @@
                             'announcement' => $registration->announcement?->status === 'published',
                             'post_announcement' => ($registration->current_stage === 'admission_offer' && $registration->admissionOffer)
                                 || ($registration->current_stage === 'waiting_list' && $registration->selection)
-                                || $registration->current_stage === 're_registration',
+                                || $registration->current_stage === 're_registration'
+                                || ($registration->isOperational() && in_array($registration->current_stage, ['enrollment', 'completed'], true) && $registration->reRegistrationItems->isNotEmpty()),
                             'summary', 'payment' => true,
                             'required_documents' => count($requiredDocuments) > 0,
                             default => false,

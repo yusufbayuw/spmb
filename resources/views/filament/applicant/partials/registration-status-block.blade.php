@@ -121,6 +121,16 @@ $bookedSession = $registration->testBookings->firstWhere('admission_test_id', $r
                             </x-filament::button>
                         </div>
                     </x-filament::section>
+                @elseif ($registration->isOperational() && in_array($registration->current_stage, ['enrollment', 'completed'], true) && $registration->reRegistrationItems->isNotEmpty())
+                    <x-filament::section icon="heroicon-o-document-check" icon-color="success" collapsible>
+                        <x-slot name="heading">Daftar Ulang dan Dokumen</x-slot>
+                        <p class="text-sm text-gray-700 dark:text-gray-300">Lihat jawaban daftar ulang dan unduh kembali dokumen yang tersimpan.</p>
+                        <div class="mt-4">
+                            <x-filament::button tag="a" :href="\App\Filament\Applicant\Pages\ReRegistration::getUrl(['registration' => $registration->uuid])" icon="heroicon-o-document-arrow-down">
+                                Lihat Daftar Ulang &amp; Dokumen
+                            </x-filament::button>
+                        </div>
+                    </x-filament::section>
                 @endif
         @break
 

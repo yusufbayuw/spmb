@@ -1,5 +1,7 @@
 <?php
 
+use App\Filament\Legal\Pages\Privacy as PrivacyPolicyPage;
+use App\Filament\Legal\Pages\Terms as TermsPolicyPage;
 use App\Http\Controllers\AdmissionOfferController;
 use App\Http\Controllers\AdmissionQrCodeController;
 use App\Http\Controllers\Auth\ApplicantEmailVerificationController;
@@ -7,15 +9,14 @@ use App\Http\Controllers\Auth\ConfirmApplicantEmailChangeController;
 use App\Http\Controllers\BrandMediaController;
 use App\Http\Controllers\CertificateVerificationController;
 use App\Http\Controllers\HomeController;
-use App\Filament\Legal\Pages\Privacy as PrivacyPolicyPage;
-use App\Filament\Legal\Pages\Terms as TermsPolicyPage;
 use App\Http\Controllers\OperationalReportController;
 use App\Http\Controllers\PrivateApplicantFileController;
-use App\Http\Controllers\PushSubscriptionController;
-use App\Http\Controllers\PwaManifestController;
 use App\Http\Controllers\PublicRegistrationOpeningController;
 use App\Http\Controllers\PublicUnitAdmissionsController;
+use App\Http\Controllers\PushSubscriptionController;
+use App\Http\Controllers\PwaManifestController;
 use App\Http\Controllers\RegistrationPrintController;
+use App\Http\Controllers\ReRegistrationDocumentController;
 use App\Http\Controllers\StartRegistrationController;
 use App\Http\Middleware\EnsureApplicantEmailIsVerified;
 use App\Http\Middleware\EnsureCurrentStaffSession;
@@ -104,6 +105,13 @@ Route::middleware(['auth', EnsureCurrentStaffSession::class, EnsureApplicantEmai
     Route::get('/files/applicant/re-registration/{reRegistrationItem}', [PrivateApplicantFileController::class, 'reRegistrationItem'])
         ->whereUuid('reRegistrationItem')
         ->name('files.applicant.re-registration.show');
+    Route::get('/files/applicant/re-registration/{reRegistrationItem}/template', [ReRegistrationDocumentController::class, 'template'])
+        ->whereUuid('reRegistrationItem')
+        ->name('files.applicant.re-registration.template');
+    Route::get('/files/applicant/re-registration/{reRegistrationItem}/generated.pdf', [ReRegistrationDocumentController::class, 'generated'])
+        ->whereUuid('reRegistrationItem')
+        ->middleware('throttle:30,1')
+        ->name('files.applicant.re-registration.generated');
 
     Route::get('/admin/reports/operational.xlsx', OperationalReportController::class)
         ->name('reports.operational.xlsx');

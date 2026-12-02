@@ -19,6 +19,7 @@ use App\Services\ReRegistrationService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Facades\Queue;
 use Illuminate\Validation\ValidationException;
+use Spatie\Permission\Models\Role;
 use Tests\TestCase;
 
 class AdmissionDecisionManagementTest extends TestCase
@@ -545,6 +546,7 @@ class AdmissionDecisionManagementTest extends TestCase
             'status' => 'open',
         ]);
         $staff = User::factory()->create(['role' => 'admin', 'is_active' => true, 'unit_id' => $unit->id]);
+        $staff->assignRole(Role::firstOrCreate(['name' => 'super_admin', 'guard_name' => 'web']));
 
         return [$unit, $opening, $staff];
     }

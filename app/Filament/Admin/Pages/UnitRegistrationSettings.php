@@ -11,6 +11,8 @@ use App\Models\Unit;
 use App\Models\UnitConfiguration;
 use App\Services\BrandMediaService;
 use App\Services\ConfiguredRegistrationForm;
+use App\Services\ConfiguredReRegistrationForm;
+use App\Services\ReRegistrationBuilder;
 use App\Services\RegistrationTableColumnService;
 use App\Services\TestBookingService;
 use App\Services\UnitConfigurationService;
@@ -58,6 +60,11 @@ class UnitRegistrationSettings extends Page implements Forms\Contracts\HasForms
 
     public array $previewData = [];
 
+    public array $reRegistrationPreviewData = [];
+
+    #[Locked]
+    public bool $reRegistrationPreview = false;
+
     public bool $preview = false;
 
     public string $draftStatus = 'Perubahan belum disimpan';
@@ -102,6 +109,7 @@ class UnitRegistrationSettings extends Page implements Forms\Contracts\HasForms
         $draft = app(UnitConfigurationService::class)->draft($unit, auth()->user());
         $this->configurationUuid = $draft->uuid;
         $this->preview = false;
+        $this->reRegistrationPreview = false;
         $data = app(UnitConfigurationService::class)->normalizeEditorData($draft->toArray(), $unit);
         $data['unit_logo_path'] = filled($unit->logo_path) ? $unit->logo_path : null;
         $data['registration_table_columns'] = app(RegistrationTableColumnService::class)->visibleColumns($unit);
@@ -150,7 +158,7 @@ class UnitRegistrationSettings extends Page implements Forms\Contracts\HasForms
 
     protected function getForms(): array
     {
-        return ['form', 'previewForm'];
+        return ['form', 'previewForm', 'reRegistrationPreviewForm'];
     }
 
     public function previewForm(Form $form): Form
@@ -913,16 +921,7 @@ class UnitRegistrationSettings extends Page implements Forms\Contracts\HasForms
                         ])
                         ->collapsible(),
                 ])->collapsible(),
-            Forms\Components\Section::make('Daftar Ulang')->description('Persyaratan ini tersimpan pada versi konfigurasi dan hanya berlaku ketika Proses Pasca-Pengumuman diaktifkan.')->schema([
-                Forms\Components\Repeater::make('re_registration_requirements')->label('Persyaratan daftar ulang')->default([])->schema([
-                    Forms\Components\Hidden::make('key')->default(fn (): string => 'reregistration_'.strtolower(Str::random(10)))->required(),
-                    Forms\Components\TextInput::make('label')->label('Nama persyaratan')->required(),
-                    Forms\Components\Select::make('type')->label('Jenis')->options(['checklist' => 'Konfirmasi', 'document' => 'Dokumen', 'payment' => 'Pembayaran', 'information' => 'Informasi'])->default('checklist')->required(),
-                    Forms\Components\Textarea::make('instructions')->label('Petunjuk'),
-                    Forms\Components\Toggle::make('active')->label('Aktif')->default(true),
-                    Forms\Components\Toggle::make('required')->label('Wajib')->default(true),
-                ])->columns(['default' => 1, 'md' => 2])->collapsible()->itemLabel(fn (array $state): string => $state['label'] ?? 'Persyaratan baru'),
-            ])->collapsible(),
+            app(ReRegistrationBuilder::class)->section(fn (): ?int => $this->unitId()),
         ])->statePath('data');
     }
 
@@ -1035,6 +1034,18 @@ class UnitRegistrationSettings extends Page implements Forms\Contracts\HasForms
         return [$data, $logoPath, $tableColumns];
     }
 
+    public function enablePostAnnouncementForActiveRegistrations(): void
+    {
+        $unit = Unit::query()->where('uuid', $this->unitUuid)->firstOrFail();
+        $result = app(UnitConfigurationService::class)
+            ->enablePostAnnouncementForEligibleRegistrations($unit, auth()->user());
+        Notification::make()
+            ->title("{$result['updated']} pendaftaran diaktifkan untuk pasca-pengumuman")
+            ->body("Versi registrasi awal dan tahap tidak berubah. {$result['skipped']} pendaftaran tidak memenuhi syarat atau sudah aktif.")
+            ->success()
+            ->send();
+    }
+
     public function applyPublishedToActiveRegistrations(): void
     {
         $unit = Unit::query()->where('uuid', $this->unitUuid)->firstOrFail();
@@ -1053,6 +1064,34 @@ class UnitRegistrationSettings extends Page implements Forms\Contracts\HasForms
     private function editorDraftKey(): string
     {
         return 'spmb:unit-editor:'.auth()->id().':'.$this->configurationUuid;
+    }
+
+    public function reRegistrationPreviewForm(Form $form): Form
+    {
+        return $form
+            ->schema(function (): array {
+                if (! $this->reRegistrationPreview || ! $this->configurationUuid) {
+                    return [];
+                }
+
+                $configuration = UnitConfiguration::query()->where('uuid', $this->configurationUuid)->firstOrFail();
+                app(UnitConfigurationService::class)->authorize(auth()->user(), (int) $configuration->unit_id);
+                $definitions = $this->previewConfigurationData($configuration)['re_registration_requirements'] ?? [];
+
+                return app(ConfiguredReRegistrationForm::class)->preview($definitions);
+            })
+            ->statePath('reRegistrationPreviewData');
+    }
+
+    public function showReRegistrationPreview(): void
+    {
+        $unit = Unit::query()->where('uuid', $this->unitUuid)->firstOrFail();
+        $configuration = UnitConfiguration::query()->where('uuid', $this->configurationUuid)->firstOrFail();
+        abort_unless((int) $configuration->unit_id === (int) $unit->id, 403);
+        app(UnitConfigurationService::class)->authorize(auth()->user(), (int) $unit->id);
+        $this->reRegistrationPreview = true;
+        $this->reRegistrationPreviewForm->fill();
+        $this->dispatch('open-modal', id: 're-registration-preview');
     }
 
     public function showPreview(): void
@@ -1163,6 +1202,14 @@ class UnitRegistrationSettings extends Page implements Forms\Contracts\HasForms
                 $item['template_path'] = is_string($item['template_path'] ?? null)
                     ? $item['template_path']
                     : null;
+
+                return $item;
+            })->values()->all();
+
+        $data['re_registration_requirements'] = collect($data['re_registration_requirements'] ?? [])
+            ->filter(fn (mixed $item): bool => is_array($item) && filled($item['key'] ?? null) && filled($item['label'] ?? null))
+            ->map(function (array $item): array {
+                $item['template_path'] = null;
 
                 return $item;
             })->values()->all();
