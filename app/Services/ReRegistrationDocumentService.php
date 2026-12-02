@@ -189,10 +189,14 @@ class ReRegistrationDocumentService
 
         $source = hash('sha256', $this->pdf($item));
         $file = $this->uploadedFileDigest($item);
-        $sameFile = hash_equals((string) $item->uploaded_file_sha256, $file);
+        $history = $item->upload_source_history ?? [];
+        if ($item->uploaded_file_sha256 && ! array_key_exists($item->uploaded_file_sha256, $history)) {
+            $history[$item->uploaded_file_sha256] = $item->uploaded_source_sha256;
+        }
+        $knownFile = array_key_exists($file, $history);
         $downloadMatches = $item->source_downloaded_at
             && hash_equals((string) $item->downloaded_source_sha256, $source);
-        $valid = $downloadMatches && (! $sameFile || hash_equals((string) $item->uploaded_source_sha256, $source));
+        $valid = $downloadMatches && (! $knownFile || hash_equals((string) $history[$file], $source));
 
         if ($final && ! $valid) {
             throw ValidationException::withMessages([
@@ -200,9 +204,19 @@ class ReRegistrationDocumentService
             ]);
         }
 
+        if (! $knownFile) {
+            if (count($history) >= 256) {
+                throw ValidationException::withMessages([
+                    'data.'.$item->requirement_key => 'Batas riwayat versi unggahan tercapai. Hubungi petugas.',
+                ]);
+            }
+            $history[$file] = $valid ? $source : null;
+        }
+
         $item->update([
             'uploaded_file_sha256' => $file,
             'uploaded_source_sha256' => $valid ? $source : null,
+            'upload_source_history' => $history,
         ]);
     }
 

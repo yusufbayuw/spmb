@@ -18,13 +18,14 @@ return new class extends Migration
             $table->timestamp('source_downloaded_at')->nullable();
             $table->string('uploaded_source_sha256', 64)->nullable();
             $table->string('uploaded_file_sha256', 64)->nullable();
+            $table->json('upload_source_history')->nullable();
         });
     }
 
     public function down(): void
     {
         Schema::table('re_registration_items', function (Blueprint $table): void {
-            $table->dropColumn(['downloaded_source_sha256', 'source_downloaded_at', 'uploaded_source_sha256', 'uploaded_file_sha256']);
+            $table->dropColumn(['downloaded_source_sha256', 'source_downloaded_at', 'uploaded_source_sha256', 'uploaded_file_sha256', 'upload_source_history']);
         });
         Schema::table('registrations', function (Blueprint $table): void {
             $table->dropColumn(['re_registration_revision', 'post_announcement_enabled_override']);

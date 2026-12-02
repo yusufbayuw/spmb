@@ -336,6 +336,13 @@ class ReRegistrationSubmissionTest extends TestCase
 
         $path = 're-registration/'.$registration->id.'/signed-current.pdf';
         $disk->put($path, $newSource);
+        $service->saveDraft($registration, $owner, ['signed' => $path]);
+        try {
+            $service->submit($registration, $owner, ['signed' => $oldCopy]);
+            $this->fail('Older upload accepted after an intervening valid upload');
+        } catch (ValidationException $exception) {
+            $this->assertArrayHasKey('data.signed', $exception->errors());
+        }
         $service->submit($registration, $owner, ['signed' => $path]);
         $item->refresh();
         $this->assertSame(hash('sha256', $newSource), $item->generated_sha256);

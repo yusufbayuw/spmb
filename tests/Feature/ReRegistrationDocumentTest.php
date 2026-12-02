@@ -290,6 +290,40 @@ class ReRegistrationDocumentTest extends TestCase
         $this->assertSame($contents, $documents->contents($item));
     }
 
+    public function test_higher_education_document_can_use_program_opening_and_pathway_tokens(): void
+    {
+        config(['spmb.operations.mode' => 'MIXED']);
+        $owner = $this->user('pendaftar');
+        $unit = Unit::create(['name' => 'Perguruan Tinggi Contoh', 'code' => 'PT', 'institution_type' => 'university', 'is_active' => true]);
+        $program = \App\Models\StudyProgram::create(['unit_id' => $unit->id, 'code' => 'S1-IF', 'name' => 'Informatika', 'degree_level' => 'S1', 'is_active' => true]);
+        $opening = \App\Models\RegistrationOpening::create([
+            'unit_id' => $unit->id, 'study_program_id' => $program->id, 'academic_year' => '2027/2028',
+            'wave' => 'Gelombang 1', 'status' => 'open', 'registration_fee' => 0,
+        ]);
+        $pathway = \App\Models\RegistrationPathway::create(['unit_id' => $unit->id, 'name' => 'Reguler', 'is_active' => true]);
+        $definition = [
+            'key' => 'letter', 'label' => 'Surat', 'type' => 'file', 'required' => true,
+            'template_mode' => 'dynamic', 'upload_mode' => 'none',
+            'template_content' => '<p>{{ opening.study_program }} | {{ opening.study_program_code }} | {{ opening.academic_year }} | {{ opening.wave }} | {{ registration.pathway }}</p>',
+        ];
+        $configuration = UnitConfiguration::create([
+            'unit_id' => $unit->id, 'version' => 1, 'status' => 'published', 'published_at' => now(),
+            'post_announcement_enabled' => true, 'fields' => [], 'document_requirements' => [],
+            'test_definitions' => [], 're_registration_requirements' => [$definition],
+        ]);
+        $registration = Registration::create([
+            'unit_id' => $unit->id, 'user_id' => $owner->id, 'unit_configuration_id' => $configuration->id,
+            'registration_opening_id' => $opening->id, 'registration_pathway_id' => $pathway->id,
+            'nik' => '1234567890123456', 'full_name' => 'Calon Mahasiswa', 'gender' => 'L',
+            'birth_place' => 'Bandung', 'birth_date' => '2008-01-01', 'home_address' => 'Bandung',
+            'status' => 'confirmed', 'current_stage' => 're_registration',
+        ]);
+        app(\App\Services\ReRegistrationService::class)->initialize($registration);
+        $html = app(ReRegistrationDocumentService::class)->renderHtml($registration->reRegistrationItems()->firstOrFail());
+
+        $this->assertStringContainsString('Informatika | S1-IF | 2027/2028 | Gelombang 1 | Reguler', $html);
+    }
+
     public function test_long_documents_have_multiple_pages_and_valid_cross_reference_offsets(): void
     {
         $pdf = app(ReRegistrationPdf::class)->render('Surat Panjang', str_repeat('<p>Paragraf panjang dengan <strong>teks tebal</strong> untuk dokumen daftar ulang.</p>', 100));

@@ -233,6 +233,19 @@ class ReRegistrationFormTest extends TestCase
             ->assertDontSee('<script>alert(1)</script>', false);
     }
 
+    public function test_two_open_pages_cannot_overwrite_each_others_drafts(): void
+    {
+        [$registration] = $this->fixture([
+            ['key' => 'notes', 'label' => 'Catatan', 'type' => 'text', 'required' => true],
+        ]);
+        $first = Livewire::test(ReRegistration::class, ['registration' => $registration->uuid]);
+        $second = Livewire::test(ReRegistration::class, ['registration' => $registration->uuid]);
+        $first->fillForm(['notes' => 'Data terbaru'])->call('saveDraft')->assertHasNoFormErrors();
+        $second->fillForm(['notes' => 'Data tab lama'])->call('autoSave')->assertHasErrors(['draft']);
+        $second->call('submit')->assertHasErrors(['draft'])->assertNoRedirect();
+        $this->assertSame('Data terbaru', $registration->reRegistrationItems()->firstOrFail()->value['value']);
+    }
+
     public function test_re_registration_navigation_is_only_available_for_owned_eligible_records(): void
     {
         [$registration] = $this->fixture([

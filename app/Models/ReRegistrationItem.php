@@ -20,14 +20,14 @@ class ReRegistrationItem extends Model
         'registration_id', 'requirement_key', 'label', 'type', 'is_required', 'status', 'value',
         'file_path', 'original_name', 'mime_type', 'verified_by', 'verified_at', 'rejection_reason',
         'definition', 'sort_order', 'drafted_at', 'submitted_at', 'generated_path', 'generated_sha256', 'generated_at',
-        'downloaded_source_sha256', 'source_downloaded_at', 'uploaded_source_sha256', 'uploaded_file_sha256',
+        'downloaded_source_sha256', 'source_downloaded_at', 'uploaded_source_sha256', 'uploaded_file_sha256', 'upload_source_history',
     ];
 
     protected function casts(): array
     {
         return [
             'is_required' => 'boolean', 'value' => 'array', 'definition' => 'array', 'sort_order' => 'integer',
-            'verified_at' => 'datetime', 'drafted_at' => 'datetime', 'submitted_at' => 'datetime', 'generated_at' => 'datetime', 'source_downloaded_at' => 'datetime',
+            'verified_at' => 'datetime', 'drafted_at' => 'datetime', 'submitted_at' => 'datetime', 'generated_at' => 'datetime', 'source_downloaded_at' => 'datetime', 'upload_source_history' => 'array',
         ];
     }
 
