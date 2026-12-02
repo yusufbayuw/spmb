@@ -60,7 +60,10 @@ class ReRegistrationDocumentController extends Controller
         $this->authorize($request->user(), $reRegistrationItem);
         abort_unless(($reRegistrationItem->definitionData()['template_mode'] ?? 'none') === 'dynamic', 404);
 
-        $bytes = $documents->contents($reRegistrationItem);
+        $user = $request->user();
+        $bytes = $user->isUser() && (int) $reRegistrationItem->registration->user_id === (int) $user->id
+            ? $documents->downloadForApplicant($reRegistrationItem, $user)
+            : $documents->contents($reRegistrationItem);
         $audit->record(
             'reregistration.document_downloaded',
             $reRegistrationItem,

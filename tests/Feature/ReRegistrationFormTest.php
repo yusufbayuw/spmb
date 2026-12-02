@@ -5,6 +5,7 @@ namespace Tests\Feature;
 use App\Filament\Admin\Resources\ReRegistrationItemResource\Pages\ListReRegistrationItems;
 use App\Filament\Applicant\Pages\RegistrationStatus;
 use App\Filament\Applicant\Pages\ReRegistration;
+use App\Filament\Applicant\Pages\ReRegistrationIndex;
 use App\Models\Registration;
 use App\Models\RegistrationOpening;
 use App\Models\Unit;
@@ -230,6 +231,23 @@ class ReRegistrationFormTest extends TestCase
             ->assertSee('Tidak')
             ->assertSee('Permohonan bantuan')
             ->assertDontSee('<script>alert(1)</script>', false);
+    }
+
+    public function test_re_registration_navigation_is_only_available_for_owned_eligible_records(): void
+    {
+        [$registration] = $this->fixture([
+            ['key' => 'notes', 'label' => 'Catatan', 'type' => 'text', 'required' => true],
+        ]);
+        $this->assertTrue(ReRegistrationIndex::canAccess());
+        Livewire::test(ReRegistrationIndex::class)->assertSee('Buka Daftar Ulang');
+        app(ReRegistrationService::class)->initialize($registration);
+        $registration->update(['current_stage' => 'completed']);
+        Livewire::test(ReRegistrationIndex::class)->assertSee('Lihat Dokumen dan Jawaban');
+        $other = User::factory()->create(['is_active' => true]);
+        $other->assignRole('pendaftar');
+        $this->actingAs($other);
+        $this->assertFalse(ReRegistrationIndex::canAccess());
+        $this->get(ReRegistrationIndex::getUrl())->assertForbidden();
     }
 
     private function fixture(array $definitions): array

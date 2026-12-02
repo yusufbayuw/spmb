@@ -301,6 +301,82 @@ class ReRegistrationSubmissionTest extends TestCase
         $this->assertSame('submitted', $item->status);
     }
 
+    public function test_dynamic_upload_requires_current_download_and_new_file_after_source_change(): void
+    {
+        Storage::fake(ApplicantFileStorage::PRIVATE_DISK);
+        [$registration, $owner, $staff] = $this->fixture([
+            ['key' => 'guardian', 'label' => 'Wali', 'type' => 'text', 'required' => true, 'verification_mode' => 'automatic'],
+            ['key' => 'signed', 'label' => 'Surat', 'type' => 'file', 'required' => true,
+                'template_mode' => 'dynamic', 'template_content' => '<p>Wali: {{ rereg.guardian }}</p>', 'upload_mode' => 'required'],
+        ]);
+        $service = app(ReRegistrationService::class);
+        $documents = app(ReRegistrationDocumentService::class);
+        $disk = Storage::disk(ApplicantFileStorage::PRIVATE_DISK);
+        $service->saveDraft($registration, $owner, ['guardian' => 'Nama awal']);
+        $item = $registration->reRegistrationItems()->where('requirement_key', 'signed')->firstOrFail();
+        $original = $documents->downloadForApplicant($item, $owner);
+        $path = 're-registration/'.$registration->id.'/signed-original.pdf';
+        $disk->put($path, $original);
+        $service->saveDraft($registration, $owner, ['signed' => $path]);
+        $this->assertSame(hash('sha256', $original), $item->fresh()->uploaded_source_sha256);
+
+        $service->saveDraft($registration, $owner, ['guardian' => 'Nama koreksi']);
+        $this->assertNull($item->fresh()->uploaded_source_sha256);
+        $newSource = $documents->downloadForApplicant($item->fresh(), $owner);
+        $this->assertNotSame(hash('sha256', $original), hash('sha256', $newSource));
+
+        $oldCopy = 're-registration/'.$registration->id.'/renamed.pdf';
+        $disk->put($oldCopy, $original);
+        try {
+            $service->submit($registration, $owner, ['signed' => $oldCopy]);
+            $this->fail('Stale upload accepted');
+        } catch (ValidationException $exception) {
+            $this->assertArrayHasKey('data.signed', $exception->errors());
+        }
+
+        $path = 're-registration/'.$registration->id.'/signed-current.pdf';
+        $disk->put($path, $newSource);
+        $service->submit($registration, $owner, ['signed' => $path]);
+        $item->refresh();
+        $this->assertSame(hash('sha256', $newSource), $item->generated_sha256);
+        $this->assertSame($item->generated_sha256, $item->uploaded_source_sha256);
+        try {
+            $service->verify($item, $staff, true);
+            $this->fail('Comparison was not required');
+        } catch (ValidationException $exception) {
+            $this->assertArrayHasKey('compared_upload', $exception->errors());
+        }
+        $service->verify($item, $staff, true, null, true, $item->generated_sha256, $item->uploaded_file_sha256);
+        $this->assertSame('enrollment', $registration->fresh()->current_stage);
+    }
+
+    public function test_explicit_post_announcement_activation_preserves_original_configuration_and_skips_completed(): void
+    {
+        [$registration, , $staff] = $this->fixture([]);
+        $registration->configuration->update(['post_announcement_enabled' => false]);
+        $registration->update(['current_stage' => 'selection', 'status' => 'verified', 'custom_answers' => ['old' => 'value']]);
+        $original = $registration->unit_configuration_id;
+        $this->publishNextVersion($registration, [
+            ['key' => 'notes', 'label' => 'Catatan', 'type' => 'text', 'required' => true],
+        ]);
+        $completed = $registration->replicate(['uuid', 'registration_number']);
+        $completed->nik = '3273010101010002';
+        $completed->current_stage = 'completed';
+        $completed->save();
+        $this->assertFalse($registration->fresh()->postAnnouncementEnabled());
+
+        $result = app(\App\Services\UnitConfigurationService::class)
+            ->enablePostAnnouncementForEligibleRegistrations($registration->unit, $staff);
+        $this->assertSame(1, $result['updated']);
+        $registration->refresh();
+        $this->assertTrue($registration->postAnnouncementEnabled());
+        $this->assertSame($original, $registration->unit_configuration_id);
+        $this->assertSame('selection', $registration->current_stage);
+        $this->assertSame(['old' => 'value'], $registration->custom_answers);
+        $this->assertSame(['notes'], array_column($registration->reRegistrationRequirements(), 'key'));
+        $this->assertFalse($completed->fresh()->postAnnouncementEnabled());
+    }
+
     public function test_revision_rejects_stale_autosave_and_final_submission(): void
     {
         [$registration, $owner] = $this->fixture([

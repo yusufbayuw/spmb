@@ -223,7 +223,7 @@ class ConfiguredReRegistrationForm
         if ($mode !== 'none') {
             $downloadLabel = $mode === 'dynamic' ? 'Unduh Dokumen PDF' : 'Unduh Template';
             $description = $mode === 'dynamic'
-                ? 'Dokumen dibuat dari data yang telah tersimpan. Simpan draft sebelum mengunduh agar isinya sesuai.'
+                ? 'Dokumen dibuat dari data tersimpan. Simpan draft, unduh PDF terbaru, lalu unggah kembali dokumen yang sesuai jika diwajibkan. Perubahan isi memerlukan unduhan dan unggahan baru.'
                 : 'Unduh template untuk membaca atau mengisi dokumen.';
 
             if ($preview) {
@@ -273,6 +273,12 @@ class ConfiguredReRegistrationForm
                 ->disabled($disabled);
 
             if ($item->file_path) {
+                if ($mode === 'dynamic' && ! $disabled && (! $item->uploaded_source_sha256
+                    || $item->uploaded_source_sha256 !== $item->downloaded_source_sha256)) {
+                    $components[] = Placeholder::make('upload_revision_notice_'.$name)
+                        ->label('Perlu unggah ulang')
+                        ->content('Berkas lama belum terikat ke PDF terbaru. Simpan draft, unduh PDF terbaru, dan unggah versi yang sesuai.');
+                }
                 $components[] = Actions::make([
                     Action::make('existing_'.$name)
                         ->label('Unduh Berkas Tersimpan')

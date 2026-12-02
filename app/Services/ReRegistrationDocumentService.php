@@ -4,9 +4,11 @@ namespace App\Services;
 
 use App\Models\Registration;
 use App\Models\ReRegistrationItem;
+use App\Models\User;
 use DateTimeImmutable;
 use DateTimeInterface;
 use Illuminate\Support\Str;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
 
 class ReRegistrationDocumentService
@@ -136,6 +138,104 @@ class ReRegistrationDocumentService
         return $this->renderer->render($title, $this->renderHtml($item));
     }
 
+    public function requiresUploadBinding(ReRegistrationItem $item): bool
+    {
+        $definition = $item->definitionData();
+
+        return ($definition['template_mode'] ?? 'none') === 'dynamic'
+            && in_array($item->type, ['file', 'document'], true)
+            && ($definition['upload_mode'] ?? 'none') !== 'none';
+    }
+
+    /**
+     * Track the exact PDF served to the applicant. Staff previews never change
+     * the applicant's downloaded revision. Use the same lock order as submit.
+     */
+    public function downloadForApplicant(ReRegistrationItem $item, User $owner): string
+    {
+        return DB::transaction(function () use ($item, $owner): string {
+            $registration = Registration::query()->lockForUpdate()->findOrFail($item->registration_id);
+            abort_unless($owner->is_active && $owner->isUser() && (int) $registration->user_id === (int) $owner->id, 403);
+            abort_unless($registration->isOperational()
+                && in_array($registration->current_stage, ['re_registration', 'enrollment', 'completed'], true), 403);
+            $locked = $registration->reRegistrationItems()->whereKey($item->id)->lockForUpdate()->firstOrFail();
+            $locked->setRelation('registration', $registration);
+            if ($registration->current_stage !== 're_registration' || $locked->isAnswerLocked()
+                || ! $this->requiresUploadBinding($locked)) {
+                return $this->contents($locked);
+            }
+
+            // Keep the source date reproducible when the final copy is frozen.
+            $locked->source_downloaded_at ??= $locked->generated_at ?? now();
+            $bytes = $this->pdf($locked);
+            $locked->downloaded_source_sha256 = hash('sha256', $bytes);
+            $locked->save();
+
+            return $bytes;
+        }, 5);
+    }
+
+    /**
+     * Called under the registration lock after all answers are persisted.
+     * A previously uploaded file cannot be rebound to a different PDF just
+     * by reusing its path or bytes. Drafts may be saved while awaiting a new
+     * upload; final submission may not proceed with an unbound file.
+     */
+    public function syncUploadedSource(ReRegistrationItem $item, bool $final): void
+    {
+        if (! $this->requiresUploadBinding($item) || ! $item->file_path) {
+            return;
+        }
+
+        $source = hash('sha256', $this->pdf($item));
+        $file = $this->uploadedFileDigest($item);
+        $sameFile = hash_equals((string) $item->uploaded_file_sha256, $file);
+        $downloadMatches = $item->source_downloaded_at
+            && hash_equals((string) $item->downloaded_source_sha256, $source);
+        $valid = $downloadMatches && (! $sameFile || hash_equals((string) $item->uploaded_source_sha256, $source));
+
+        if ($final && ! $valid) {
+            throw ValidationException::withMessages([
+                'data.'.$item->requirement_key => 'Dokumen sumber berubah atau belum diunduh. Simpan draft, unduh PDF terbaru, lalu unggah kembali dokumen yang sesuai. Jangan memakai file lama.',
+            ]);
+        }
+
+        $item->update([
+            'uploaded_file_sha256' => $file,
+            'uploaded_source_sha256' => $valid ? $source : null,
+        ]);
+    }
+
+    public function assertUploadedSource(ReRegistrationItem $item): void
+    {
+        if (! $this->requiresUploadBinding($item) || ! $item->file_path) {
+            return;
+        }
+
+        if (! $item->generated_sha256 || ! $item->source_downloaded_at
+            || ! hash_equals((string) $item->generated_sha256, (string) $item->uploaded_source_sha256)
+            || ! hash_equals((string) $item->uploaded_file_sha256, $this->uploadedFileDigest($item))) {
+            throw ValidationException::withMessages([
+                're_registration' => 'Unggahan tidak terikat pada PDF final atau isi file telah berubah. Tolak persyaratan dan minta unggahan terbaru.',
+            ]);
+        }
+    }
+
+    private function uploadedFileDigest(ReRegistrationItem $item): string
+    {
+        $path = (string) $item->file_path;
+        $disk = $this->storage->privateDisk();
+        if (! str_starts_with($path, 're-registration/'.$item->registration_id.'/')
+            || str_contains($path, '\\') || in_array('..', explode('/', $path), true)
+            || in_array('.', explode('/', $path), true) || ! $disk->exists($path)) {
+            throw ValidationException::withMessages([
+                'data.'.$item->requirement_key => 'Berkas daftar ulang tidak ditemukan atau tidak valid.',
+            ]);
+        }
+
+        return hash('sha256', $disk->get($path));
+    }
+
     /**
      * Called with the registration locked, after all submitted answers have been saved.
      */
@@ -162,7 +262,7 @@ class ReRegistrationDocumentService
         $item->update([
             'generated_path' => $path,
             'generated_sha256' => $hash,
-            'generated_at' => now(),
+            'generated_at' => $item->source_downloaded_at ?? now(),
         ]);
     }
 
@@ -216,6 +316,7 @@ class ReRegistrationDocumentService
         }
 
         $this->contents($item);
+        $this->assertUploadedSource($item);
 
         if (! hash_equals((string) $item->generated_sha256, hash('sha256', $this->pdf($item)))) {
             throw ValidationException::withMessages([
@@ -271,7 +372,7 @@ class ReRegistrationDocumentService
             'opening.academic_year' => $registration->opening?->academic_year ?? '—',
             'opening.wave' => $registration->opening?->wave ?? '—',
             'registration.pathway' => $registration->pathway?->name ?? '—',
-            'date' => ($document->generated_at ?? now())->timezone(config('app.timezone'))->format('d/m/Y'),
+            'date' => ($document->generated_at ?? $document->source_downloaded_at ?? now())->timezone(config('app.timezone'))->format('d/m/Y'),
         ];
         $originalDefinitions = collect($registration->configuration?->fields ?? [])->keyBy('key');
 

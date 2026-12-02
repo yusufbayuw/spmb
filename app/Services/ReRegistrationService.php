@@ -175,6 +175,13 @@ class ReRegistrationService
                 $this->invalidateEditableDocuments($items, $changedKeys, $editableDocumentIds);
             }
 
+            $documents = app(ReRegistrationDocumentService::class);
+            foreach ($items as $item) {
+                if (in_array($item->id, $editableDocumentIds, true)) {
+                    $documents->syncUploadedSource($item, $submit);
+                }
+            }
+
             if ($changedKeys !== [] || $submit) {
                 $lockedRegistration->increment('re_registration_revision');
             }
@@ -363,7 +370,7 @@ class ReRegistrationService
         }
     }
 
-    public function verify(ReRegistrationItem $item, User $staff, bool $approved, ?string $reason = null): void
+    public function verify(ReRegistrationItem $item, User $staff, bool $approved, ?string $reason = null, bool $comparedUpload = false, ?string $reviewSourceSha256 = null, ?string $reviewFileSha256 = null): void
     {
         if (! $approved && blank($reason)) {
             throw ValidationException::withMessages(['reason' => 'Alasan penolakan wajib diisi.']);
@@ -371,7 +378,7 @@ class ReRegistrationService
 
         $reviewed = null;
 
-        $completed = DB::transaction(function () use ($item, $staff, $approved, $reason, &$reviewed): ?Registration {
+        $completed = DB::transaction(function () use ($item, $staff, $approved, $reason, $comparedUpload, $reviewSourceSha256, $reviewFileSha256, &$reviewed): ?Registration {
             $registration = Registration::query()->lockForUpdate()->findOrFail($item->registration_id);
             $lockedItem = $registration->reRegistrationItems()->whereKey($item->id)->lockForUpdate()->firstOrFail();
             $this->authorizeStaff($staff, $registration, 'update_reregistrationitem');
@@ -386,7 +393,20 @@ class ReRegistrationService
             }
 
             if ($approved && ($definition['template_mode'] ?? 'none') === 'dynamic') {
-                app(ReRegistrationDocumentService::class)->assertReadyForApproval($lockedItem);
+                $documents = app(ReRegistrationDocumentService::class);
+                $documents->assertReadyForApproval($lockedItem);
+                if ($documents->requiresUploadBinding($lockedItem) && $lockedItem->file_path) {
+                    if (! $comparedUpload
+                        || ! hash_equals((string) $lockedItem->generated_sha256, (string) $reviewSourceSha256)
+                        || ! hash_equals((string) $lockedItem->uploaded_file_sha256, (string) $reviewFileSha256)) {
+                        throw ValidationException::withMessages([
+                            'compared_upload' => 'Buka dan bandingkan PDF sumber dengan unggahan terbaru, lalu konfirmasi pemeriksaan.',
+                        ]);
+                    }
+                    app(AuditTrail::class)->record('reregistration.upload_compared', $lockedItem, actor: $staff,
+                        metadata: ['source_sha256' => $reviewSourceSha256, 'uploaded_file_sha256' => $reviewFileSha256],
+                        description: 'Petugas mengonfirmasi pemeriksaan kesesuaian isi unggahan terhadap PDF sumber');
+                }
             }
 
             $lockedItem->update([
