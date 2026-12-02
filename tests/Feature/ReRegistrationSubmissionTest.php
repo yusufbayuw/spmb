@@ -359,8 +359,7 @@ class ReRegistrationSubmissionTest extends TestCase
 
     public function test_explicit_post_announcement_activation_preserves_original_configuration_and_skips_completed(): void
     {
-        [$registration, , $staff] = $this->fixture([]);
-        $registration->configuration->update(['post_announcement_enabled' => false]);
+        [$registration, , $staff] = $this->fixture([], false);
         $registration->update(['current_stage' => 'selection', 'status' => 'verified', 'custom_answers' => ['old' => 'value']]);
         $original = $registration->unit_configuration_id;
         $this->publishNextVersion($registration, [
@@ -424,7 +423,7 @@ class ReRegistrationSubmissionTest extends TestCase
     }
 
     /** @return array{Registration, User, User} */
-    private function fixture(array $requirements): array
+    private function fixture(array $requirements, bool $postAnnouncementEnabled = true): array
     {
         Queue::fake();
         $unit = Unit::create(['name' => 'SMA Contoh', 'code' => 'SMA', 'is_active' => true]);
@@ -432,7 +431,7 @@ class ReRegistrationSubmissionTest extends TestCase
         $staff = $this->user('super_admin');
         $configuration = UnitConfiguration::create([
             'unit_id' => $unit->id, 'version' => 1, 'status' => 'published', 'published_at' => now(),
-            'post_announcement_enabled' => true, 'fields' => [], 'document_requirements' => [], 'test_definitions' => [], 're_registration_requirements' => $requirements,
+            'post_announcement_enabled' => $postAnnouncementEnabled, 'fields' => [], 'document_requirements' => [], 'test_definitions' => [], 're_registration_requirements' => $requirements,
         ]);
         $opening = RegistrationOpening::create([
             'unit_id' => $unit->id, 'academic_year' => '2027/2028', 'wave' => 'Gelombang 1', 'status' => 'open', 'registration_fee' => 0,
