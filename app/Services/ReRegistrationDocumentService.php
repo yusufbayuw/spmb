@@ -30,6 +30,11 @@ class ReRegistrationDocumentService
             'registration.birth_date' => 'Tanggal lahir',
             'registration.address' => 'Alamat rumah',
             'unit.name' => 'Nama unit',
+            'opening.study_program' => 'Nama program studi (perguruan tinggi)',
+            'opening.study_program_code' => 'Kode program studi',
+            'opening.academic_year' => 'Tahun akademik',
+            'opening.wave' => 'Gelombang pendaftaran',
+            'registration.pathway' => 'Jalur pendaftaran',
             'date' => 'Tanggal dokumen',
         ];
     }
@@ -94,7 +99,7 @@ class ReRegistrationDocumentService
     public function renderHtml(ReRegistrationItem $item): string
     {
         $registration = $item->registration;
-        $registration->loadMissing(['unit', 'configuration', 'reRegistrationConfiguration', 'parentInfo']);
+        $registration->loadMissing(['unit', 'configuration', 'reRegistrationConfiguration', 'parentInfo', 'opening.studyProgram', 'pathway']);
         $registration->load('reRegistrationItems');
         $definition = $item->definitionData();
 
@@ -261,6 +266,11 @@ class ReRegistrationDocumentService
             'registration.birth_date' => $registration->birth_date?->format('d/m/Y') ?? '—',
             'registration.address' => (string) $registration->home_address,
             'unit.name' => (string) $registration->unit?->name,
+            'opening.study_program' => $registration->opening?->studyProgram?->name ?? '—',
+            'opening.study_program_code' => $registration->opening?->studyProgram?->code ?? '—',
+            'opening.academic_year' => $registration->opening?->academic_year ?? '—',
+            'opening.wave' => $registration->opening?->wave ?? '—',
+            'registration.pathway' => $registration->pathway?->name ?? '—',
             'date' => ($document->generated_at ?? now())->timezone(config('app.timezone'))->format('d/m/Y'),
         ];
         $originalDefinitions = collect($registration->configuration?->fields ?? [])->keyBy('key');

@@ -26,6 +26,11 @@
                 >
                     Terapkan ke Pendaftar Aktif
                 </x-filament::button>
+                <x-filament::button type="button" color="warning"
+                    wire:click="enablePostAnnouncementForActiveRegistrations"
+                    wire:confirm="Aktifkan proses pasca-pengumuman dari versi TERPUBLIKASI untuk pendaftar aktif yang belum memiliki pengumuman terpublikasi atau batch final? Tahap, jawaban dan versi formulir awal tidak berubah. Pendaftaran selesai tidak dibuka kembali.">
+                    Aktifkan Pasca-Pengumuman untuk Pendaftar Existing
+                </x-filament::button>
             </div>
         </form>
         <x-filament::modal id="registration-preview" width="7xl">

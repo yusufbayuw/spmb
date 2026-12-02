@@ -34,7 +34,15 @@ class ReRegistrationItem extends Model
     public function definitionData(): array
     {
         if (is_array($this->definition)) {
-            return $this->definition;
+            $definition = $this->definition;
+            if (($definition['schema_version'] ?? 1) < 2 && $this->registration && ! $this->registration->usesNewReRegistrationForm()) {
+                $current = collect($this->registration->reRegistrationRequirements())->firstWhere('key', $this->requirement_key);
+                if (is_array($current) && array_key_exists('instructions', $current)) {
+                    $definition['instructions'] = $current['instructions'];
+                }
+            }
+
+            return $definition;
         }
 
         $definition = collect($this->registration?->reRegistrationRequirements() ?? [])

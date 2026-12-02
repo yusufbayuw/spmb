@@ -21,7 +21,7 @@ class ReRegistrationService
             $requirements = app(ReRegistrationConfiguration::class)->normalize($lockedRegistration->reRegistrationRequirements());
             $sourceConfigurationId = $lockedRegistration->re_registration_configuration_id ?? $lockedRegistration->unit_configuration_id;
 
-            if ($lockedRegistration->re_registration_snapshot === null && $existing->isEmpty()) {
+            if ($lockedRegistration->re_registration_snapshot === null && $existing->isEmpty() && ! $lockedRegistration->post_announcement_enabled_override) {
                 $current = app(UnitConfigurationService::class)->current((int) $lockedRegistration->unit_id);
                 $currentRequirements = array_values(array_filter(
                     app(ReRegistrationConfiguration::class)->normalize($current?->re_registration_requirements ?? []),
@@ -79,27 +79,32 @@ class ReRegistrationService
     }
 
     /** @param array<string, mixed> $data */
-    public function saveDraft(Registration $registration, User $applicant, array $data): void
+    public function saveDraft(Registration $registration, User $applicant, array $data, ?int $expectedRevision = null): void
     {
-        $this->saveAnswers($registration, $applicant, $data, false);
+        $this->saveAnswers($registration, $applicant, $data, false, $expectedRevision);
     }
 
     /** @param array<string, mixed> $data */
-    public function submit(Registration $registration, User $applicant, array $data): void
+    public function submit(Registration $registration, User $applicant, array $data, ?int $expectedRevision = null): void
     {
-        $this->saveAnswers($registration, $applicant, $data, true);
+        $this->saveAnswers($registration, $applicant, $data, true, $expectedRevision);
     }
 
     /** @param array<string, mixed> $data */
-    private function saveAnswers(Registration $registration, User $applicant, array $data, bool $submit): void
+    private function saveAnswers(Registration $registration, User $applicant, array $data, bool $submit, ?int $expectedRevision): void
     {
         $submitted = false;
         $completed = false;
 
-        DB::transaction(function () use ($registration, $applicant, $data, $submit, &$submitted, &$completed): void {
+        DB::transaction(function () use ($registration, $applicant, $data, $submit, $expectedRevision, &$submitted, &$completed): void {
             $lockedRegistration = Registration::query()->lockForUpdate()->findOrFail($registration->id);
             abort_unless($applicant->is_active && $applicant->isUser() && (int) $lockedRegistration->user_id === (int) $applicant->id, 403);
             $lockedRegistration->assertCurrentStage('re_registration');
+            if ($expectedRevision !== null && (int) $lockedRegistration->re_registration_revision !== $expectedRevision) {
+                throw ValidationException::withMessages([
+                    'draft' => 'Daftar ulang telah berubah di tab/perangkat lain atau diperiksa petugas. Muat ulang halaman sebelum menyimpan.',
+                ]);
+            }
             $this->initialize($lockedRegistration);
 
             $items = $lockedRegistration->reRegistrationItems()->lockForUpdate()->get();
@@ -168,6 +173,10 @@ class ReRegistrationService
 
             if ($changedKeys !== []) {
                 $this->invalidateEditableDocuments($items, $changedKeys, $editableDocumentIds);
+            }
+
+            if ($changedKeys !== [] || $submit) {
+                $lockedRegistration->increment('re_registration_revision');
             }
 
             if (! $submit) {
@@ -387,6 +396,7 @@ class ReRegistrationService
                 'rejection_reason' => $approved ? null : trim((string) $reason),
             ]);
 
+            $registration->increment('re_registration_revision');
             $reviewed = $lockedItem->fresh(['registration.user']);
 
             if (! $registration->reRegistrationComplete()) {

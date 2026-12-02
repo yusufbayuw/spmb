@@ -301,6 +301,45 @@ class ReRegistrationSubmissionTest extends TestCase
         $this->assertSame('submitted', $item->status);
     }
 
+    public function test_revision_rejects_stale_autosave_and_final_submission(): void
+    {
+        [$registration, $owner] = $this->fixture([
+            ['key' => 'notes', 'label' => 'Catatan', 'type' => 'text', 'required' => true],
+        ]);
+        $service = app(ReRegistrationService::class);
+        $service->saveDraft($registration, $owner, ['notes' => 'Terbaru'], 0);
+        $this->assertSame(1, $registration->re_registration_revision);
+
+        foreach (['saveDraft', 'submit'] as $method) {
+            try {
+                $service->{$method}($registration, $owner, ['notes' => 'Kedaluwarsa'], 0);
+                $this->fail('Stale revision accepted');
+            } catch (ValidationException $exception) {
+                $this->assertArrayHasKey('draft', $exception->errors());
+            }
+        }
+        $this->assertSame('Terbaru', $registration->reRegistrationItems()->firstOrFail()->value['value']);
+        $service->submit($registration, $owner, ['notes' => 'Terbaru'], 1);
+        $this->assertSame(2, $registration->re_registration_revision);
+    }
+
+    public function test_legacy_instructions_can_change_without_changing_pinned_structure(): void
+    {
+        [$registration, $owner] = $this->fixture([
+            ['key' => 'notes', 'label' => 'Catatan', 'type' => 'information', 'required' => true, 'instructions' => 'Lama'],
+        ]);
+        $service = app(ReRegistrationService::class);
+        $service->saveDraft($registration, $owner, ['notes' => 'Jawaban']);
+        $this->publishNextVersion($registration, [
+            ['key' => 'notes', 'label' => 'Berubah', 'type' => 'text', 'required' => false, 'instructions' => 'Petunjuk baru'],
+        ]);
+        $item = $registration->reRegistrationItems()->firstOrFail();
+        $this->assertSame('Petunjuk baru', $item->definitionData()['instructions']);
+        $this->assertSame('information', $item->type);
+        $this->assertTrue($item->is_required);
+        $this->assertSame('Jawaban', $item->value['value']);
+    }
+
     /** @return array{Registration, User, User} */
     private function fixture(array $requirements): array
     {

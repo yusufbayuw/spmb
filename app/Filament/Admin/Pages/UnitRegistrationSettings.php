@@ -1034,6 +1034,18 @@ class UnitRegistrationSettings extends Page implements Forms\Contracts\HasForms
         return [$data, $logoPath, $tableColumns];
     }
 
+    public function enablePostAnnouncementForActiveRegistrations(): void
+    {
+        $unit = Unit::query()->where('uuid', $this->unitUuid)->firstOrFail();
+        $result = app(UnitConfigurationService::class)
+            ->enablePostAnnouncementForEligibleRegistrations($unit, auth()->user());
+        Notification::make()
+            ->title("{$result['updated']} pendaftaran diaktifkan untuk pasca-pengumuman")
+            ->body("Versi registrasi awal dan tahap tidak berubah. {$result['skipped']} pendaftaran tidak memenuhi syarat atau sudah aktif.")
+            ->success()
+            ->send();
+    }
+
     public function applyPublishedToActiveRegistrations(): void
     {
         $unit = Unit::query()->where('uuid', $this->unitUuid)->firstOrFail();

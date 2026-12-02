@@ -38,6 +38,9 @@ class ReRegistration extends Page implements HasForms
     #[Locked]
     public ?string $lastSavedHash = null;
 
+    #[Locked]
+    public int $formRevision = 0;
+
     public function mount(int|string $registration): void
     {
         abort_unless(Str::isUuid($registration), 404);
@@ -61,6 +64,7 @@ class ReRegistration extends Page implements HasForms
 
         $this->form->fill(app(ConfiguredReRegistrationForm::class)->initialState($this->registrationRecord));
         $this->lastSavedHash = $this->scalarStateHash();
+        $this->formRevision = (int) $this->registrationRecord->re_registration_revision;
     }
 
     public function getMaxContentWidth(): MaxWidth|string|null
@@ -83,7 +87,7 @@ class ReRegistration extends Page implements HasForms
     public function saveDraft(ReRegistrationService $service): void
     {
         $this->authorizeWrite();
-        $service->saveDraft($this->registrationRecord, auth()->user(), $this->form->getState());
+        $service->saveDraft($this->registrationRecord, auth()->user(), $this->form->getState(), $this->formRevision);
         $this->draftSaved();
 
         Notification::make()->title('Draft daftar ulang tersimpan')->success()->send();
@@ -98,10 +102,10 @@ class ReRegistration extends Page implements HasForms
         $this->authorizeWrite();
 
         try {
-            $service->saveDraft($this->registrationRecord, auth()->user(), $this->scalarState());
+            $service->saveDraft($this->registrationRecord, auth()->user(), $this->scalarState(), $this->formRevision);
             $this->draftSaved();
         } catch (ValidationException $exception) {
-            $this->draftSaveStatus = 'Perubahan belum tersimpan. Periksa isian, lalu simpan draft.';
+            $this->draftSaveStatus = collect($exception->errors())->flatten()->first() ?: 'Perubahan belum tersimpan.';
             $this->setErrorBag($exception->errors());
         }
     }
@@ -109,7 +113,7 @@ class ReRegistration extends Page implements HasForms
     public function submit(ReRegistrationService $service): void
     {
         $this->authorizeWrite();
-        $service->submit($this->registrationRecord, auth()->user(), $this->form->getState());
+        $service->submit($this->registrationRecord, auth()->user(), $this->form->getState(), $this->formRevision);
 
         Notification::make()->title('Daftar ulang berhasil dikirim')->success()->send();
         $this->redirect(RegistrationStatus::getUrl(['registration' => $this->registrationRecord->uuid]));
@@ -128,6 +132,7 @@ class ReRegistration extends Page implements HasForms
     private function draftSaved(): void
     {
         $this->registrationRecord->load('reRegistrationItems');
+        $this->formRevision = (int) $this->registrationRecord->re_registration_revision;
         $this->lastSavedHash = $this->scalarStateHash();
         $this->draftSaveStatus = 'Draft tersimpan '.now()->timezone(config('app.timezone'))->format('H:i');
         $this->resetErrorBag();

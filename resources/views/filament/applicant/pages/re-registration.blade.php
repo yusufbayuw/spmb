@@ -16,6 +16,9 @@
             </div>
         @endunless
 
+        @error('draft')
+            <p role="alert" class="text-sm font-medium text-danger-600">{{ $message }}</p>
+        @enderror
         {{ $this->form }}
 
         @unless ($this->isReadOnly())

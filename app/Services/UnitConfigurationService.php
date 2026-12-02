@@ -133,6 +133,61 @@ class UnitConfigurationService
     }
 
     /**
+     * Explicitly opt existing, unfinished registrations into post-announcement
+     * workflow without repinning the registration form or changing stages.
+     *
+     * @return array{updated:int,skipped:int}
+     */
+    public function enablePostAnnouncementForEligibleRegistrations(Unit $unit, User $actor): array
+    {
+        $this->authorize($actor, $unit->id);
+        abort_unless($actor->is_active && $unit->isOperational(), 403);
+        app(CertificationAccessService::class)->assertSensitiveOperation($actor, 'mengaktifkan proses pasca-pengumuman untuk pendaftar aktif');
+
+        return DB::transaction(function () use ($unit, $actor): array {
+            Unit::query()->lockForUpdate()->findOrFail($unit->id);
+            $configuration = $this->current($unit->id);
+            if (! $configuration?->post_announcement_enabled) {
+                throw ValidationException::withMessages([
+                    'configuration' => 'Publikasikan konfigurasi dengan Proses Pasca-Pengumuman aktif terlebih dahulu.',
+                ]);
+            }
+
+            $registrations = Registration::query()->operational()->where('unit_id', $unit->id)
+                ->whereIn('current_stage', ['data_validation', 'virtual_account', 'payment', 'payment_verification',
+                    'applicant_card', 'documents', 'document_verification', 'tests', 'selection', 'announcement'])
+                ->with(['configuration', 'announcement', 'admissionOffer', 'selection.batch'])
+                ->lockForUpdate()->get();
+            $updated = 0;
+            $skipped = 0;
+            foreach ($registrations as $registration) {
+                $completion = $registration->completionAfterStage();
+                $earlyCompletion = $completion !== null && in_array($completion, [
+                    'data_validation', 'virtual_account', 'payment', 'payment_verification', 'applicant_card',
+                    'documents', 'document_verification', 'tests', 'selection', 'announcement',
+                ], true);
+                if ($registration->postAnnouncementEnabled() || $earlyCompletion
+                    || $registration->announcement?->published_at || $registration->announcement?->status === 'published'
+                    || $registration->admissionOffer || $registration->selection?->batch?->status === 'finalized'
+                    || $registration->re_registration_snapshot !== null || $registration->reRegistrationItems()->exists()) {
+                    $skipped++;
+                    continue;
+                }
+
+                $registration->update([
+                    'post_announcement_enabled_override' => true,
+                    're_registration_configuration_id' => $configuration->id,
+                ]);
+                app(AuditTrail::class)->record('reregistration.post_announcement_enabled', $registration, actor: $actor,
+                    metadata: ['configuration_id' => $configuration->id], description: 'Proses pasca-pengumuman diaktifkan secara eksplisit tanpa mengubah versi registrasi awal');
+                $updated++;
+            }
+
+            return ['updated' => $updated, 'skipped' => $skipped];
+        }, 5);
+    }
+
+    /**
      * Apply the latest published configuration to active registrations that can
      * still be changed safely without invalidating completed selection work.
      *
