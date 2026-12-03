@@ -17,6 +17,16 @@ class TestBookingConcurrencyTest extends TestCase
 {
     public function test_two_concurrent_requests_cannot_take_the_same_last_seat(): void
     {
+        $this->assertConcurrentBookings(false);
+    }
+
+    public function test_disabled_reselection_rejects_one_of_two_concurrent_session_choices(): void
+    {
+        $this->assertConcurrentBookings(true);
+    }
+
+    private function assertConcurrentBookings(bool $sameRegistration): void
+    {
         $database = tempnam(sys_get_temp_dir(), 'spmb-booking-');
         $barrier = $database.'.ready';
         $previous = config('database.default');
@@ -28,8 +38,16 @@ class TestBookingConcurrencyTest extends TestCase
             $opening = RegistrationOpening::create(['unit_id' => $unit->id, 'academic_year' => '2026/2027', 'wave' => 'Test', 'status' => 'open']);
             $test = AdmissionTest::create(['unit_id' => $unit->id, 'name' => 'Race', 'is_active' => true, 'is_required' => true]);
             $session = TestSession::create(['admission_test_id' => $test->id, 'starts_at' => now()->addDays(3), 'ends_at' => now()->addDays(3)->addHour(), 'booking_closes_at' => now()->addDays(2), 'location' => 'Test', 'capacity' => 1, 'status' => 'active']);
+            $otherSession = null;
+            if ($sameRegistration) {
+                $unit->update(['allow_test_session_reselection' => false]);
+                $otherSession = $session->replicate();
+                $otherSession->location = 'Other session';
+                $otherSession->save();
+            }
+
             $ids = [];
-            foreach (['3273010101010001', '3273010101010002'] as $nik) {
+            foreach ($sameRegistration ? ['3273010101010001'] : ['3273010101010001', '3273010101010002'] as $nik) {
                 $ids[] = Registration::create(['user_id' => $user->id, 'unit_id' => $unit->id, 'registration_opening_id' => $opening->id, 'nik' => $nik, 'full_name' => 'Concurrent Test', 'gender' => 'L', 'birth_place' => 'Bandung', 'birth_date' => '2010-01-01', 'home_address' => 'Bandung', 'current_stage' => 'tests'])->id;
             }
             $code = <<<'CODE'
@@ -45,12 +63,15 @@ try {
     app(App\Services\TestBookingService::class)->book($registration, $session, $registration->user);
     echo 'booked';
 } catch (Illuminate\Validation\ValidationException $e) {
-    echo 'full';
+    echo 'rejected';
 }
 CODE;
             $processes = [];
-            foreach ($ids as $id) {
-                $process = new Process([PHP_BINARY, '-r', $code], base_path(), ['BOOKING_TEST_DB' => $database, 'BOOKING_TEST_REGISTRATION' => (string) $id, 'BOOKING_TEST_SESSION' => (string) $session->id, 'BOOKING_TEST_BARRIER' => $barrier]);
+            $requests = $sameRegistration
+                ? [[$ids[0], $session->id], [$ids[0], $otherSession->id]]
+                : [[$ids[0], $session->id], [$ids[1], $session->id]];
+            foreach ($requests as [$id, $sessionId]) {
+                $process = new Process([PHP_BINARY, '-r', $code], base_path(), ['BOOKING_TEST_DB' => $database, 'BOOKING_TEST_REGISTRATION' => (string) $id, 'BOOKING_TEST_SESSION' => (string) $sessionId, 'BOOKING_TEST_BARRIER' => $barrier]);
                 $process->setTimeout(25);
                 $process->start();
                 $processes[] = $process;
@@ -62,8 +83,17 @@ CODE;
                 $outcomes[] = $process->getOutput();
             }
             sort($outcomes);
-            $this->assertSame(['booked', 'full'], $outcomes);
-            $this->assertSame(1, $session->bookings()->count());
+            $this->assertSame(['booked', 'rejected'], $outcomes);
+            if ($sameRegistration) {
+                $this->assertSame(1, $session->bookings()->count() + $otherSession->bookings()->count());
+                $this->assertDatabaseHas('test_bookings', [
+                    'registration_id' => $ids[0],
+                    'admission_test_id' => $test->id,
+                    'revision' => 1,
+                ]);
+            } else {
+                $this->assertSame(1, $session->bookings()->count());
+            }
         } finally {
             DB::purge('booking_test');
             config(['database.default' => $previous]);

@@ -70,6 +70,66 @@ class UnitRegistrationSettingsTest extends TestCase
             ->where('unit_id', $unit->id)->where('status', 'published')->value('id'));
     }
 
+    public function test_session_reselection_policy_is_live_independent_and_audited(): void
+    {
+        [$unit, $staff] = $this->fixture();
+        $other = Unit::create(['name' => 'Unit lain', 'code' => 'OTHER-POLICY', 'is_active' => true]);
+        $this->assertTrue($unit->fresh()->allowsTestSessionReselection());
+        $this->assertTrue($other->fresh()->allowsTestSessionReselection());
+
+        $this->actingAs($staff);
+        Filament::setCurrentPanel(Filament::getPanel('admin'));
+        $page = Livewire::test(UnitRegistrationSettings::class)
+            ->assertSet('testSessionPolicyData.allow_test_session_reselection', true);
+        $draftUuid = $page->get('configurationUuid');
+        $publishedId = UnitConfiguration::query()->where('unit_id', $unit->id)
+            ->where('status', 'published')->value('id');
+
+        $page->set('data.builtin_field_policy', 'all_required')
+            ->set('testSessionPolicyData.allow_test_session_reselection', false)
+            ->call('saveTestSessionPolicy')
+            ->assertHasNoErrors()
+            ->assertNotified('Kebijakan sesi tes tersimpan')
+            ->assertSet('data.builtin_field_policy', 'all_required');
+
+        $this->assertFalse($unit->fresh()->allowsTestSessionReselection());
+        $this->assertTrue($other->fresh()->allowsTestSessionReselection());
+        $this->assertSame($publishedId, UnitConfiguration::query()->where('unit_id', $unit->id)
+            ->where('status', 'published')->value('id'));
+        $this->assertNotSame('all_required', UnitConfiguration::where('uuid', $draftUuid)->value('builtin_field_policy'));
+        $this->assertDatabaseHas('audit_logs', [
+            'event' => 'unit.test_session_reselection.updated',
+            'unit_id' => $unit->id,
+            'user_id' => $staff->id,
+        ]);
+
+        // Saving the ordinary draft must not reset the operational policy.
+        $page->call('save')->assertHasNoFormErrors();
+        $this->assertFalse($unit->fresh()->allowsTestSessionReselection());
+
+        Livewire::test(UnitRegistrationSettings::class)
+            ->assertSet('testSessionPolicyData.allow_test_session_reselection', false)
+            ->set('testSessionPolicyData.allow_test_session_reselection', true)
+            ->call('saveTestSessionPolicy')->assertHasNoErrors();
+        $this->assertTrue($unit->fresh()->allowsTestSessionReselection());
+    }
+
+    public function test_admin_unit_cannot_apply_session_policy_to_another_unit(): void
+    {
+        [$unit, $staff] = $this->fixture();
+        $other = Unit::create(['name' => 'Unit lain', 'code' => 'OTHER-POLICY', 'is_active' => true]);
+        $this->actingAs($staff);
+        Filament::setCurrentPanel(Filament::getPanel('admin'));
+
+        Livewire::test(UnitRegistrationSettings::class)
+            ->set('unitUuid', $other->uuid)
+            ->set('testSessionPolicyData.allow_test_session_reselection', false)
+            ->call('saveTestSessionPolicy')->assertForbidden();
+
+        $this->assertTrue($unit->fresh()->allowsTestSessionReselection());
+        $this->assertTrue($other->fresh()->allowsTestSessionReselection());
+    }
+
     public function test_invalid_configuration_does_not_update_unit_logo(): void
     {
         [$unit, $staff] = $this->fixture();

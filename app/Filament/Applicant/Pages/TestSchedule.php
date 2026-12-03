@@ -5,6 +5,7 @@ namespace App\Filament\Applicant\Pages;
 use App\Models\Registration;
 use App\Models\TestBooking;
 use App\Models\TestSession;
+use App\Models\Unit;
 use App\Services\TestBookingService;
 use App\Services\TestCardEligibilityService;
 use App\Services\TestScheduleConfirmationService;
@@ -44,6 +45,11 @@ class TestSchedule extends Page
         );
 
         $this->syncScheduleConfirmationState();
+    }
+
+    public function allowsTestSessionReselection(): bool
+    {
+        return Unit::query()->findOrFail($this->registrationRecord->unit_id)->allowsTestSessionReselection();
     }
 
     public function sessions(int $testId): Collection
