@@ -1,6 +1,7 @@
 <x-filament-panels::page>
     @php
         $progress = $this->scheduleProgress();
+        $allowReselection = $this->allowsTestSessionReselection();
     @endphp
 
     <div
@@ -78,6 +79,7 @@
         @foreach($registrationRecord->configuredTests() as $test)
             @php
                 $booking = $this->booking($test['id']);
+                $selectionLocked = ! $allowReselection && $booking?->session !== null;
             @endphp
 
             <x-filament::section :heading="$test['name']">
@@ -108,10 +110,26 @@
                                 · {{ $booking->session->starts_at->format('H:i') }}–{{ $booking->session->ends_at->format('H:i') }}
                                 · {{ $booking->session->location }}
                             </p>
+                            @if($selectionLocked && filled($booking->session->instructions))
+                                <p class="mt-2 text-sm">{{ $booking->session->instructions }}</p>
+                            @endif
                         </div>
+                    @endif
+                    @if($selectionLocked)
+                        <x-filament::badge color="warning" icon="heroicon-m-lock-closed">
+                            Pilihan jadwal terkunci
+                        </x-filament::badge>
+                        <p class="text-sm text-gray-600 dark:text-gray-300">
+                            Hubungi TU unit apabila diperlukan perubahan jadwal.
+                        </p>
+                    @elseif(! $allowReselection)
+                        <p class="text-sm text-warning-700 dark:text-warning-400">
+                            Anda hanya dapat memilih sesi tes satu kali untuk jenis tes ini. Pastikan jadwal sudah sesuai sebelum memilih.
+                        </p>
                     @endif
                 </div>
 
+                @if(! $selectionLocked)
                 <div class="grid gap-6 md:grid-cols-2">
                     @forelse($this->sessions($test['id']) as $session)
                         @php
@@ -188,7 +206,7 @@
                                     />
                                     <div>
                                         <p class="text-xs font-medium text-gray-500 dark:text-gray-400">
-                                            Batas memilih / mengubah sesi
+                                            {{ $allowReselection ? 'Batas memilih / mengubah sesi' : 'Batas memilih sesi' }}
                                         </p>
                                         <p class="mt-0.5 text-sm font-semibold text-gray-900 dark:text-gray-100">
                                             {{ $session->booking_closes_at->format('d/m/Y H:i') }}
@@ -207,21 +225,33 @@
                             @endif
 
                             <div class="mt-auto pt-6">
-                                <x-filament::button
-                                    class="w-full justify-center sm:w-auto"
-                                    wire:click="choose('{{ $session->uuid }}')"
-                                    :color="$isSelected ? 'gray' : 'primary'"
-                                    :icon="$isSelected ? 'heroicon-m-check' : null"
-                                    :disabled="$isSelected || $isFull"
-                                >
-                                    @if($isSelected)
-                                        Jadwal Dipilih
-                                    @elseif($isFull)
-                                        Sesi Penuh
-                                    @else
+                                @if(! $allowReselection && ! $isSelected && ! $isFull)
+                                    <x-filament::button
+                                        class="w-full justify-center sm:w-auto"
+                                        wire:click="choose('{{ $session->uuid }}')"
+                                        wire:confirm="Apakah jadwal ini sudah sesuai? Setelah memilih, Anda tidak dapat mengubah sesi tes secara mandiri."
+                                        wire:loading.attr="disabled"
+                                        wire:target="choose"
+                                    >
                                         Pilih Sesi
-                                    @endif
-                                </x-filament::button>
+                                    </x-filament::button>
+                                @else
+                                    <x-filament::button
+                                        class="w-full justify-center sm:w-auto"
+                                        wire:click="choose('{{ $session->uuid }}')"
+                                        :color="$isSelected ? 'gray' : 'primary'"
+                                        :icon="$isSelected ? 'heroicon-m-check' : null"
+                                        :disabled="$isSelected || $isFull"
+                                    >
+                                        @if($isSelected)
+                                            Jadwal Dipilih
+                                        @elseif($isFull)
+                                            Sesi Penuh
+                                        @else
+                                            Pilih Sesi
+                                        @endif
+                                    </x-filament::button>
+                                @endif
                             </div>
                         </div>
                     @empty
@@ -232,6 +262,7 @@
                         </div>
                     @endforelse
                 </div>
+                @endif
             </x-filament::section>
         @endforeach
 

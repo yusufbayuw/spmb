@@ -51,6 +51,7 @@ class Unit extends Model
         'public_address',
         'logo_path',
         'registration_table_columns',
+        'allow_test_session_reselection',
         'is_active',
         'allow_admin_unit_registration_deletion',
         'allow_admin_unit_va_deletion',
@@ -64,6 +65,7 @@ class Unit extends Model
         'allow_admin_unit_opening_deletion' => 'boolean',
         'pre_registration_items' => 'array',
         'registration_table_columns' => 'array',
+        'allow_test_session_reselection' => 'boolean',
     ];
 
     protected static function booted(): void
@@ -122,6 +124,11 @@ class Unit extends Model
         return $query
             ->forOperationalMode()
             ->where('is_active', true);
+    }
+
+    public function allowsTestSessionReselection(): bool
+    {
+        return $this->allow_test_session_reselection ?? true;
     }
 
     public function isAllowedByOperationalMode(): bool
