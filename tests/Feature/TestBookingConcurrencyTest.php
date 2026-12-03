@@ -30,10 +30,26 @@ class TestBookingConcurrencyTest extends TestCase
         $database = tempnam(sys_get_temp_dir(), 'spmb-booking-');
         $barrier = $database.'.ready';
         $previous = config('database.default');
-        config(['database.connections.booking_test' => ['driver' => 'sqlite', 'database' => $database, 'foreign_key_constraints' => true, 'busy_timeout' => 10000], 'database.default' => 'booking_test']);
+        $mysql = getenv('SPMB_MYSQL_BOOKING_RACE') === '1';
+        $connection = $mysql
+            ? config('database.connections.mysql')
+            : ['driver' => 'sqlite', 'database' => $database, 'foreign_key_constraints' => true, 'busy_timeout' => 10000];
+
+        // Cross-process fixtures must be committed. Only permit the MySQL
+        // variant on the disposable GitHub Actions service database.
+        if ($mysql) {
+            $this->assertSame('true', getenv('GITHUB_ACTIONS'));
+            $this->assertTrue(app()->environment('testing'));
+            $this->assertSame('mysql', $previous);
+            $this->assertSame('127.0.0.1', $connection['host']);
+            $this->assertSame('spmb_test', $connection['database']);
+            $this->assertEmpty($connection['url']);
+        }
+
+        config(['database.connections.booking_test' => $connection, 'database.default' => 'booking_test']);
         try {
             Artisan::call('migrate', ['--database' => 'booking_test', '--force' => true, '--no-interaction' => true]);
-            $unit = Unit::create(['name' => 'Concurrent Test', 'code' => 'RACE', 'is_active' => true]);
+            $unit = Unit::create(['name' => 'Concurrent Test', 'code' => $sameRegistration ? 'RACE-CHOICE' : 'RACE-SEAT', 'is_active' => true]);
             $user = User::factory()->create(['is_active' => true]);
             $opening = RegistrationOpening::create(['unit_id' => $unit->id, 'academic_year' => '2026/2027', 'wave' => 'Test', 'status' => 'open']);
             $test = AdmissionTest::create(['unit_id' => $unit->id, 'name' => 'Race', 'is_active' => true, 'is_required' => true]);
@@ -47,14 +63,17 @@ class TestBookingConcurrencyTest extends TestCase
             }
 
             $ids = [];
-            foreach ($sameRegistration ? ['3273010101010001'] : ['3273010101010001', '3273010101010002'] as $nik) {
+            foreach ($sameRegistration ? ['3273010101010003'] : ['3273010101010001', '3273010101010002'] as $nik) {
                 $ids[] = Registration::create(['user_id' => $user->id, 'unit_id' => $unit->id, 'registration_opening_id' => $opening->id, 'nik' => $nik, 'full_name' => 'Concurrent Test', 'gender' => 'L', 'birth_place' => 'Bandung', 'birth_date' => '2010-01-01', 'home_address' => 'Bandung', 'current_stage' => 'tests'])->id;
             }
             $code = <<<'CODE'
 require 'vendor/autoload.php';
 $app = require 'bootstrap/app.php';
 $app->make(Illuminate\Contracts\Console\Kernel::class)->bootstrap();
-config(['database.default' => 'booking_test', 'database.connections.booking_test' => ['driver' => 'sqlite', 'database' => getenv('BOOKING_TEST_DB'), 'foreign_key_constraints' => true, 'busy_timeout' => 10000], 'queue.default' => 'sync', 'mail.default' => 'array']);
+$connection = getenv('SPMB_MYSQL_BOOKING_RACE') === '1'
+    ? config('database.connections.mysql')
+    : ['driver' => 'sqlite', 'database' => getenv('BOOKING_TEST_DB'), 'foreign_key_constraints' => true, 'busy_timeout' => 10000];
+config(['database.default' => 'booking_test', 'database.connections.booking_test' => $connection, 'queue.default' => 'sync', 'mail.default' => 'array']);
 $registration = App\Models\Registration::findOrFail(getenv('BOOKING_TEST_REGISTRATION'));
 $session = App\Models\TestSession::findOrFail(getenv('BOOKING_TEST_SESSION'));
 $until = microtime(true) + 10;
@@ -63,7 +82,7 @@ try {
     app(App\Services\TestBookingService::class)->book($registration, $session, $registration->user);
     echo 'booked';
 } catch (Illuminate\Validation\ValidationException $e) {
-    echo 'rejected';
+    echo data_get($e->errors(), 'session.0', 'unexpected-validation');
 }
 CODE;
             $processes = [];
@@ -83,7 +102,10 @@ CODE;
                 $outcomes[] = $process->getOutput();
             }
             sort($outcomes);
-            $this->assertSame(['booked', 'rejected'], $outcomes);
+            $rejected = $sameRegistration
+                ? 'Pilihan sesi tes sudah terkunci. Hubungi TU unit untuk perubahan jadwal.'
+                : 'Kuota sesi sudah penuh. Kursi lama tetap tersimpan.';
+            $this->assertSame([$rejected, 'booked'], $outcomes);
             if ($sameRegistration) {
                 $this->assertSame(1, $session->bookings()->count() + $otherSession->bookings()->count());
                 $this->assertDatabaseHas('test_bookings', [

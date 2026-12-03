@@ -349,6 +349,39 @@ class TestScheduleTest extends TestCase
         $this->assertSame($configurationId, $registration->fresh()->unit_configuration_id);
     }
 
+    public function test_disabling_policy_after_existing_booking_blocks_stale_applicant_page_without_invalidating_card(): void
+    {
+        [$registration, $parent, $session] = $this->fixture();
+        $service = app(TestBookingService::class);
+        $booking = $service->book($registration, $session, $parent);
+        app(TestScheduleConfirmationService::class)->confirm($registration);
+        $confirmedAt = $registration->fresh()->test_schedule_confirmed_at;
+
+        $replacement = $session->replicate();
+        $replacement->location = 'Ruang Pengganti';
+        $replacement->save();
+
+        $this->actingAs($parent);
+        Filament::setCurrentPanel(Filament::getPanel('pendaftar'));
+        $page = Livewire::test(TestSchedule::class, ['registration' => $registration->uuid])
+            ->assertSee('Ruang Pengganti')
+            ->assertDontSee('Pilihan jadwal terkunci');
+
+        $admin = User::factory()->create(['role' => 'admin_unit', 'unit_id' => $registration->unit_id, 'is_active' => true]);
+        $admin->assignRole('admin_unit');
+        $service->updateApplicantReselectionPolicy($registration->unit, $admin, false);
+
+        // A page opened before the policy changed must not be able to move seats.
+        $page->call('choose', $replacement->uuid)->assertHasErrors(['session'])
+            ->assertSee('Pilihan jadwal terkunci');
+        $this->assertSame($session->id, $booking->fresh()->test_session_id);
+        $this->assertSame(1, $booking->fresh()->revision);
+        $this->assertEquals($confirmedAt, $registration->fresh()->test_schedule_confirmed_at);
+        $this->assertSame(1, $session->bookings()->count());
+        $this->assertSame(0, $replacement->bookings()->count());
+        $this->get(route('registration.test-card', $registration))->assertOk();
+    }
+
     public function test_disabled_reselection_allows_rebooking_after_staff_cancels_session(): void
     {
         [$registration, $parent, $session, $staff] = $this->fixture();
