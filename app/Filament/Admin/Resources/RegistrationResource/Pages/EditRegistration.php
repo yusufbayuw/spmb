@@ -10,10 +10,14 @@ use App\Services\ConfiguredRegistrationForm;
 use App\Services\ContinuationCandidateMatcher;
 use App\Services\RegistrationRegionService;
 use App\Services\RegistrationWorkflowService;
+use App\Services\ReRegistrationConfigurationInjectionService;
+use App\Services\UnitConfigurationService;
 use Filament\Actions;
+use Filament\Forms\Components\Textarea;
 use Filament\Notifications\Notification;
 use Filament\Resources\Pages\EditRecord;
 use Illuminate\Database\Eloquent\Model;
+use Illuminate\Validation\ValidationException;
 
 class EditRegistration extends EditRecord
 {
@@ -37,6 +41,36 @@ class EditRegistration extends EditRecord
                 ->visible(fn (): bool => RegistrationResource::canViewApplicantCard($this->record))
                 ->url(fn (): string => route('registration.card', $this->record))
                 ->openUrlInNewTab(),
+            Actions\Action::make('injectReRegistrationConfiguration')
+                ->label('Inject Konfig Daftar Ulang')
+                ->icon('heroicon-o-arrow-path')
+                ->color('warning')
+                ->visible(fn (): bool => (bool) (auth()->user()?->is_active && auth()->user()?->isAdmin()))
+                ->modalHeading('Inject konfigurasi daftar ulang')
+                ->modalDescription(function (): string {
+                    $current = app(UnitConfigurationService::class)->current((int) $this->record->unit_id);
+
+                    return 'Sumber: konfigurasi terpublikasi unit yang sama, versi '.($current?->version ?? '-').'. Versi pendaftaran awal dan tahap tidak berubah. Data yang sudah dikerjakan tidak akan ditimpa.';
+                })
+                ->form([
+                    Textarea::make('reason')->label('Alasan inject')->required()->maxLength(500),
+                ])
+                ->modalSubmitActionLabel('Inject konfigurasi')
+                ->action(function (array $data): void {
+                    try {
+                        $changed = app(ReRegistrationConfigurationInjectionService::class)
+                            ->inject($this->record, auth()->user(), $data['reason']);
+                    } catch (ValidationException $exception) {
+                        Notification::make()->title('Inject tidak dilakukan')
+                            ->body(collect($exception->errors())->flatten()->first())->warning()->send();
+
+                        return;
+                    }
+
+                    Notification::make()
+                        ->title($changed ? 'Konfigurasi daftar ulang berhasil diinject' : 'Konfigurasi daftar ulang sudah sesuai')
+                        ->success()->send();
+                }),
             Actions\DeleteAction::make(),
         ];
     }

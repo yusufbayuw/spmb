@@ -125,6 +125,7 @@ jobs:
             tests/Feature/PhaseOneAuthorizationRegressionTest.php \
             tests/Feature/PhaseOneHistoricalAuditTest.php \
             tests/Feature/ReRegistrationConfigurationTest.php \
+            tests/Feature/ReRegistrationConfigurationInjectionTest.php \
             tests/Feature/ReRegistrationDocumentTest.php \
             tests/Feature/ReRegistrationFormTest.php \
             tests/Feature/ReRegistrationSubmissionTest.php \
