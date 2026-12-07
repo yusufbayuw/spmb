@@ -22,6 +22,7 @@ use App\Services\ApplicantEmailCorrectionService;
 use App\Models\MailDeliveryAttempt;
 use App\Services\UnitConfigurationService;
 use App\Services\RegistrationTableColumnService;
+use App\Services\ReRegistrationConfigurationInjectionService;
 use Filament\Forms;
 use Filament\Forms\Form;
 use Filament\Notifications\Notification;
@@ -31,6 +32,7 @@ use Filament\Tables\Table;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Validation\Rules\Unique;
+use Illuminate\Validation\ValidationException;
 
 class RegistrationResource extends Resource
 {
@@ -677,6 +679,44 @@ class RegistrationResource extends Resource
             ])
             ->bulkActions([
                 Tables\Actions\BulkActionGroup::make([
+                    Tables\Actions\BulkAction::make('injectReRegistrationConfiguration')
+                        ->label('Inject Konfig Daftar Ulang')
+                        ->icon('heroicon-o-arrow-path')
+                        ->color('warning')
+                        ->visible(fn (): bool => (bool) (auth()->user()?->is_active && auth()->user()?->isAdmin()))
+                        ->modalHeading('Inject konfigurasi daftar ulang pendaftar terpilih')
+                        ->modalDescription('Setiap pendaftar memakai konfigurasi terpublikasi unitnya sendiri. Tahap tidak berubah. Pendaftar yang tidak memenuhi syarat atau sudah mengerjakan daftar ulang dilewati.')
+                        ->form([
+                            Forms\Components\Textarea::make('reason')->label('Alasan inject')->required()->maxLength(500),
+                        ])
+                        ->modalSubmitActionLabel('Inject konfigurasi')
+                        ->action(function (Collection $records, array $data): void {
+                            $service = app(ReRegistrationConfigurationInjectionService::class);
+                            $actor = auth()->user();
+                            $service->authorize($actor);
+                            $updated = $unchanged = $skipped = 0;
+                            $reasons = [];
+
+                            foreach ($records as $record) {
+                                try {
+                                    if ($service->inject($record, $actor, $data['reason'])) {
+                                        $updated++;
+                                    } else {
+                                        $unchanged++;
+                                    }
+                                } catch (ValidationException $exception) {
+                                    $skipped++;
+                                    $reason = (string) collect($exception->errors())->flatten()->first();
+                                    $reasons[$reason] = ($reasons[$reason] ?? 0) + 1;
+                                }
+                            }
+
+                            Notification::make()
+                                ->title("{$updated} diinject; {$unchanged} sudah sesuai; {$skipped} dilewati")
+                                ->body(collect($reasons)->map(fn (int $count, string $reason): string => "{$count}: {$reason}")->implode(' | '))
+                                ->status($skipped > 0 ? 'warning' : 'success')->send();
+                        })
+                        ->deselectRecordsAfterCompletion(),
                     Tables\Actions\BulkAction::make('archiveCompleted')
                         ->label('Arsipkan pendaftaran selesai')
                         ->icon('heroicon-o-archive-box')
