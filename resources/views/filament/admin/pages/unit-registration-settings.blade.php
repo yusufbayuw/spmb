@@ -4,6 +4,14 @@
         <x-filament::button wire:click="loadUnit">Buka Pengaturan</x-filament::button>
     </div>
     @if($configurationUuid)
+        <x-filament::section heading="Kebijakan Pemilihan Sesi Tes" description="Pengaturan operasional unit ini berlaku langsung untuk seluruh pendaftar, tanpa menyimpan atau memublikasikan draft konfigurasi.">
+            <form wire:submit="saveTestSessionPolicy" class="space-y-4">
+                {{ $this->testSessionPolicyForm }}
+                <x-filament::button type="submit" wire:loading.attr="disabled" wire:target="saveTestSessionPolicy">
+                    Simpan Kebijakan Sesi Tes
+                </x-filament::button>
+            </form>
+        </x-filament::section>
         <div class="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-gray-200 p-3 dark:border-gray-700">
             <div class="text-sm" role="status" aria-live="polite">{{ $draftStatus }}</div>
             <div class="flex flex-wrap gap-2">

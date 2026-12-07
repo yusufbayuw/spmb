@@ -114,6 +114,19 @@ jobs:
           php artisan key:generate
           php artisan migrate --force
 
+      - name: Test concurrent session booking on isolated MySQL
+        env:
+          SPMB_MYSQL_BOOKING_RACE: '1'
+        run: php artisan test tests/Feature/TestBookingConcurrencyTest.php
+
+      - name: Run test-session policy and scheduling MySQL regression
+        run: |
+          php artisan test \
+            tests/Feature/TestBookingTest.php \
+            tests/Feature/TestScheduleTest.php \
+            tests/Feature/StaffTestSessionAssignmentTest.php \
+            tests/Feature/UnitRegistrationSettingsTest.php
+
       - name: Run phase-one MySQL regression tests
         run: |
           php artisan test \

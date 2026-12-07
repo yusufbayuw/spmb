@@ -288,6 +288,127 @@ class TestScheduleTest extends TestCase
             ->assertSeeText('Ruang Wawancara');
     }
 
+    public function test_disabled_reselection_locks_existing_booking_per_test_and_preserves_confirmation(): void
+    {
+        [$registration, $parent, $session, $staff] = $this->fixture(true);
+        $service = app(TestBookingService::class);
+        $unit = $registration->unit;
+        $this->assertTrue($unit->allowsTestSessionReselection());
+        $unit->update(['allow_test_session_reselection' => false]);
+
+        $replacement = $session->replicate();
+        $replacement->location = 'Ruang Pengganti';
+        $replacement->save();
+        $secondTestId = collect($registration->configuredTests())->firstWhere('name', 'Wawancara')['id'];
+        $second = $session->replicate();
+        $second->admission_test_id = $secondTestId;
+        $second->save();
+
+        $this->actingAs($parent);
+        Filament::setCurrentPanel(Filament::getPanel('pendaftar'));
+        $page = Livewire::test(TestSchedule::class, ['registration' => $registration->uuid])
+            ->assertSee('Anda hanya dapat memilih sesi tes satu kali')
+            ->call('choose', $session->uuid)
+            ->assertHasNoErrors()
+            ->assertSee('Pilihan jadwal terkunci')
+            ->assertSee($session->instructions)
+            ->assertDontSee('Ruang Pengganti');
+
+        // Duplicate requests to the selected session remain idempotent.
+        $page->call('choose', $session->uuid)->assertHasNoErrors();
+        $booking = TestBooking::query()->where('registration_id', $registration->id)
+            ->where('admission_test_id', $session->admission_test_id)->firstOrFail();
+        $this->assertSame(1, $booking->revision);
+
+        // Each required test can still receive its first booking independently.
+        $page->call('choose', $second->uuid)->assertHasNoErrors()
+            ->call('confirmSchedule')->assertHasNoErrors();
+        $confirmedAt = $registration->fresh()->test_schedule_confirmed_at;
+        $this->assertNotNull($confirmedAt);
+
+        // Direct Livewire calls cannot bypass the locked UI.
+        $page->call('choose', $replacement->uuid)->assertHasErrors(['session']);
+        $this->assertSame($session->id, $booking->fresh()->test_session_id);
+        $this->assertSame(1, $booking->fresh()->revision);
+        $this->assertSame(1, $session->bookings()->count());
+        $this->assertSame(0, $replacement->bookings()->count());
+        $this->assertEquals($confirmedAt, $registration->fresh()->test_schedule_confirmed_at);
+        $this->get(route('registration.test-card', $registration))->assertOk();
+
+        // Authorized staff can reschedule even when self-service is disabled.
+        $result = $registration->testResults()->where('admission_test_id', $session->admission_test_id)->firstOrFail();
+        $service->assignByStaff($result, $replacement, $staff, 'Koreksi panitia');
+        $this->assertSame($replacement->id, $booking->fresh()->test_session_id);
+        $this->assertNull($registration->fresh()->test_schedule_confirmed_at);
+
+        // A policy change is live and does not require a new configuration.
+        $configurationId = $registration->unit_configuration_id;
+        $unit->update(['allow_test_session_reselection' => true]);
+        $service->book($registration, $session, $parent);
+        $this->assertSame($session->id, $booking->fresh()->test_session_id);
+        $this->assertSame($configurationId, $registration->fresh()->unit_configuration_id);
+    }
+
+    public function test_disabling_policy_after_existing_booking_blocks_stale_applicant_page_without_invalidating_card(): void
+    {
+        [$registration, $parent, $session] = $this->fixture();
+        $service = app(TestBookingService::class);
+        $booking = $service->book($registration, $session, $parent);
+        app(TestScheduleConfirmationService::class)->confirm($registration);
+        $confirmedAt = $registration->fresh()->test_schedule_confirmed_at;
+
+        $replacement = $session->replicate();
+        $replacement->location = 'Ruang Pengganti';
+        $replacement->save();
+
+        $this->actingAs($parent);
+        Filament::setCurrentPanel(Filament::getPanel('pendaftar'));
+        $page = Livewire::test(TestSchedule::class, ['registration' => $registration->uuid])
+            ->assertSee('Ruang Pengganti')
+            ->assertDontSee('Pilihan jadwal terkunci');
+
+        $admin = User::factory()->create(['role' => 'admin_unit', 'unit_id' => $registration->unit_id, 'is_active' => true]);
+        $admin->assignRole('admin_unit');
+        $service->updateApplicantReselectionPolicy($registration->unit, $admin, false);
+
+        // A page opened before the policy changed must not be able to move seats.
+        $page->call('choose', $replacement->uuid)->assertHasErrors(['session'])
+            ->assertSee('Pilihan jadwal terkunci');
+        $this->assertSame($session->id, $booking->fresh()->test_session_id);
+        $this->assertSame(1, $booking->fresh()->revision);
+        $this->assertEquals($confirmedAt, $registration->fresh()->test_schedule_confirmed_at);
+        $this->assertSame(1, $session->bookings()->count());
+        $this->assertSame(0, $replacement->bookings()->count());
+        $this->get(route('registration.test-card', $registration))->assertOk();
+    }
+
+    public function test_disabled_reselection_allows_rebooking_after_staff_cancels_session(): void
+    {
+        [$registration, $parent, $session, $staff] = $this->fixture();
+        $registration->unit->update(['allow_test_session_reselection' => false]);
+        $service = app(TestBookingService::class);
+        $booking = $service->book($registration, $session, $parent);
+        app(TestScheduleConfirmationService::class)->confirm($registration);
+
+        $replacement = $session->replicate();
+        $replacement->location = 'Ruang Pengganti';
+        $replacement->save();
+        $service->saveSession($session, array_replace($session->toArray(), ['status' => 'cancelled']), $staff);
+        $this->assertNull($booking->fresh()->test_session_id);
+        $this->assertNull($registration->fresh()->test_schedule_confirmed_at);
+
+        $this->actingAs($parent);
+        Filament::setCurrentPanel(Filament::getPanel('pendaftar'));
+        Livewire::test(TestSchedule::class, ['registration' => $registration->uuid])
+            ->assertDontSee('Pilihan jadwal terkunci')
+            ->call('choose', $replacement->uuid)
+            ->assertHasNoErrors()
+            ->assertSee('Pilihan jadwal terkunci');
+
+        $this->assertSame($replacement->id, $booking->fresh()->test_session_id);
+        $this->assertSame(3, $booking->fresh()->revision);
+    }
+
     public function test_changing_a_selected_session_invalidates_schedule_confirmation(): void
     {
         $this->travelTo('2026-09-14 08:00:00');

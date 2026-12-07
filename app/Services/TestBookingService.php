@@ -7,6 +7,7 @@ use App\Models\AdmissionTestResult;
 use App\Models\Registration;
 use App\Models\TestBooking;
 use App\Models\TestSession;
+use App\Models\Unit;
 use App\Models\User;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
@@ -19,6 +20,36 @@ class TestBookingService
     private function lockUnit(int $unitId): void
     {
         DB::table('units')->where('id', $unitId)->update(['id' => DB::raw('id')]);
+    }
+
+    public function updateApplicantReselectionPolicy(Unit $unit, User $actor, bool $allowed): void
+    {
+        app(UnitConfigurationService::class)->authorize($actor, (int) $unit->id);
+        app(CertificationAccessService::class)->assertSensitiveOperation($actor, 'mengubah kebijakan pemilihan sesi tes');
+
+        DB::transaction(function () use ($unit, $actor, $allowed): void {
+            // Serialize policy changes with applicant and staff booking operations.
+            $this->lockUnit((int) $unit->id);
+            $lockedUnit = Unit::query()->lockForUpdate()->findOrFail($unit->id);
+            app(UnitConfigurationService::class)->authorize($actor, (int) $lockedUnit->id);
+
+            $previous = $lockedUnit->allowsTestSessionReselection();
+            if ($previous === $allowed) {
+                return;
+            }
+
+            Unit::query()->whereKey($lockedUnit->id)->update(['allow_test_session_reselection' => $allowed]);
+
+            app(AuditTrail::class)->record(
+                'unit.test_session_reselection.updated',
+                $lockedUnit,
+                oldValues: ['allow_test_session_reselection' => $previous],
+                newValues: ['allow_test_session_reselection' => $allowed],
+                actor: $actor,
+                unitId: $lockedUnit->id,
+                description: 'Kebijakan pemilihan ulang sesi tes pendaftar diubah.',
+            );
+        }, 5);
     }
 
     public function book(Registration $registration, TestSession $session, User $actor): TestBooking
@@ -57,6 +88,16 @@ class TestBookingService
 
                 return $booking;
             }
+
+            // A released/cancelled booking has no assigned session and may be
+            // booked again. Only a change from an existing session is restricted.
+            if ($booking?->test_session_id !== null
+                && ! Unit::query()->lockForUpdate()->findOrFail($registration->unit_id)->allowsTestSessionReselection()) {
+                throw ValidationException::withMessages([
+                    'session' => 'Pilihan sesi tes sudah terkunci. Hubungi TU unit untuk perubahan jadwal.',
+                ]);
+            }
+
             if ($session->status !== 'active' || $session->booking_closes_at->lte(now()) || $session->starts_at->lte(now())) {
                 throw ValidationException::withMessages(['session' => 'Pemesanan sesi sudah ditutup.']);
             }

@@ -58,6 +58,8 @@ class UnitRegistrationSettings extends Page implements Forms\Contracts\HasForms
 
     public array $data = [];
 
+    public array $testSessionPolicyData = [];
+
     public array $previewData = [];
 
     public array $reRegistrationPreviewData = [];
@@ -153,12 +155,54 @@ class UnitRegistrationSettings extends Page implements Forms\Contracts\HasForms
         ], is_array($data['achievement_settings'] ?? null) ? $data['achievement_settings'] : []);
 
         $this->form->fill($data);
+        $this->testSessionPolicyForm->fill([
+            'allow_test_session_reselection' => $unit->allowsTestSessionReselection(),
+        ]);
         $this->draftStatus = 'Gunakan Simpan Draft untuk menyimpan perubahan';
     }
 
     protected function getForms(): array
     {
-        return ['form', 'previewForm', 'reRegistrationPreviewForm'];
+        return ['form', 'previewForm', 'reRegistrationPreviewForm', 'testSessionPolicyForm'];
+    }
+
+    public function testSessionPolicyForm(Form $form): Form
+    {
+        return $form->schema([
+            Forms\Components\Toggle::make('allow_test_session_reselection')
+                ->label('Izinkan pendaftar memilih ulang sesi tes')
+                ->helperText('Jika nonaktif, pilihan pertama untuk setiap jenis tes terkunci. Pendaftar dapat memilih pengganti jika sesi dibatalkan; petugas tetap dapat mengatur jadwal sesuai kewenangannya.')
+                ->default(true)
+                ->required()
+                ->rules(['boolean']),
+        ])->statePath('testSessionPolicyData');
+    }
+
+    public function saveTestSessionPolicy(): void
+    {
+        abort_unless(static::canAccess() && $this->configurationUuid, 403);
+        $configuration = UnitConfiguration::query()->where('uuid', $this->configurationUuid)->firstOrFail();
+        $unit = Unit::query()->whereKey($configuration->unit_id)->where('uuid', $this->unitUuid)->first();
+        abort_unless($unit, 403);
+        app(UnitConfigurationService::class)->authorize(auth()->user(), (int) $unit->id);
+
+        $data = $this->testSessionPolicyForm->getState();
+
+        app(TestBookingService::class)->updateApplicantReselectionPolicy(
+            $unit,
+            auth()->user(),
+            (bool) $data['allow_test_session_reselection'],
+        );
+
+        $this->testSessionPolicyForm->fill([
+            'allow_test_session_reselection' => $unit->fresh()->allowsTestSessionReselection(),
+        ]);
+
+        Notification::make()
+            ->title('Kebijakan sesi tes tersimpan')
+            ->body('Berlaku langsung bagi pendaftar baru dan existing pada unit ini tanpa publikasi versi formulir.')
+            ->success()
+            ->send();
     }
 
     public function previewForm(Form $form): Form
